@@ -1,0 +1,6 @@
+{
+  "name": "그린 디스커버리 | 비엔티안 프라이빗 골프 클럽",
+  "description": "인트라 그룹 · 그린 디스커버리의 승인된 회원 전용 비엔티안 골프 패키지 폐쇄몰",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

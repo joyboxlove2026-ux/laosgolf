@@ -1,0 +1,80 @@
+@import "tailwindcss";
+
+@theme {
+  --color-club-green: #0F3D2E;
+  --color-club-green-dark: #0A2B20;
+  --color-fairway-green: #2F7A4F;
+  --color-champagne-gold: #C9A55C;
+  --color-champagne-gold-soft: #E5D4AD;
+  --color-ivory: #F7F5EF;
+  --color-charcoal: #1F2421;
+  --color-muted: #5C645E;
+  --color-border-hairline: #E4DFD3;
+  --color-status-confirmed: #2F7A4F;
+  --color-status-pending: #C9A55C;
+  --color-status-cancelled: #B4463C;
+
+  --font-sans: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
+  --font-serif-accent: "Cormorant Garamond", Georgia, serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    background-color: #F7F5EF;
+    color: #1F2421;
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: #F7F5EF;
+    color: #1F2421;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+
+  :focus-visible {
+    outline: 2px solid #C9A55C;
+    outline-offset: 2px;
+  }
+}
+
+.font-serif-accent {
+  font-family: var(--font-serif-accent);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  body {
+    background: #FFFFFF !important;
+    color: #1F2421 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: 100% !important;
+  }
+}
