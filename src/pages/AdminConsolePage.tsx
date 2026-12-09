@@ -309,7 +309,7 @@ export const AdminConsolePage: React.FC<{
 
               {/* Pending approvals quick panel */}
               <div className="rounded-xl bg-white border border-[#E4DFD3] p-5 space-y-3">
-                <h2 className="text-base font-bold text-[#0F3D2E]">
+                <h2 className="text-lg font-bold text-[#0F3D2E]">
                   승인 대기 가입 신청 ({dashboard.pendingMembers.length}건)
                 </h2>
                 {dashboard.pendingMembers.length === 0 ? (
@@ -334,7 +334,7 @@ export const AdminConsolePage: React.FC<{
                           <button
                             type="button"
                             onClick={() => handleMemberGrade(pm.id, 'member')}
-                            className="min-h-[38px] px-3 rounded-lg bg-[#0F3D2E] text-white text-xs font-semibold hover:bg-[#0A2B20]"
+                            className="min-h-[44px] px-3 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20]"
                           >
                             일반회원 승인
                           </button>
@@ -354,7 +354,7 @@ export const AdminConsolePage: React.FC<{
 
               {/* Upcoming Departures */}
               <div className="rounded-xl bg-white border border-[#E4DFD3] p-4 sm:p-5 space-y-3">
-                <h2 className="text-base font-bold text-[#0F3D2E]">다가오는 출발 일정</h2>
+                <h2 className="text-lg font-bold text-[#0F3D2E]">다가오는 출발 일정</h2>
                 {/* Mobile cards */}
                 <div className="md:hidden divide-y divide-[#E4DFD3]">
                   {dashboard.upcomingDepartures.map((bk) => (
@@ -554,7 +554,7 @@ export const AdminConsolePage: React.FC<{
                   />
                   <button
                     type="submit"
-                    className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-xs font-semibold hover:bg-[#0A2B20] inline-flex items-center justify-center gap-1.5"
+                    className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] inline-flex items-center justify-center gap-1.5"
                   >
                     <Plus className="w-4 h-4 text-[#C9A55C]" />
                     초대코드 발급
@@ -687,7 +687,7 @@ export const AdminConsolePage: React.FC<{
                         <button
                           type="button"
                           onClick={() => openBookingEditor(bk)}
-                          className="min-h-[40px] px-3.5 rounded-lg bg-[#0F3D2E] text-white font-semibold hover:bg-[#0A2B20]"
+                          className="min-h-[44px] px-3.5 rounded-xl bg-[#0F3D2E] text-white font-semibold hover:bg-[#0A2B20]"
                         >
                           상태 · 금액 확정
                         </button>
@@ -762,7 +762,7 @@ export const AdminConsolePage: React.FC<{
                   </label>
                   <button
                     type="submit"
-                    className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-xs font-semibold hover:bg-[#0A2B20]"
+                    className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20]"
                   >
                     공지 등록
                   </button>
@@ -926,7 +926,7 @@ export const AdminConsolePage: React.FC<{
               </button>
               <button
                 type="submit"
-                className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-xs font-semibold hover:bg-[#0A2B20]"
+                className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20]"
               >
                 확정 저장
               </button>
@@ -1022,7 +1022,7 @@ const TourPriceEditorCard: React.FC<{
               costPriceUsdCents: Math.round((Number(costUsd) || 0) * 100),
             })
           }
-          className="min-h-[42px] px-5 rounded-xl bg-[#0F3D2E] text-white text-xs font-semibold hover:bg-[#0A2B20]"
+          className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20]"
         >
           상품 가격·노출 저장
         </button>
@@ -1083,7 +1083,7 @@ const TourOptionsEditorCard: React.FC<{
               }))
             )
           }
-          className="min-h-[42px] px-5 rounded-xl bg-[#0F3D2E] text-white text-xs font-semibold hover:bg-[#0A2B20]"
+          className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20]"
         >
           옵션 단가 일괄 저장
         </button>

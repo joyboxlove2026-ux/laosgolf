@@ -196,7 +196,7 @@ export const MemberHomePage: React.FC<MemberHomePageProps> = ({
                   <button
                     type="button"
                     onClick={() => onNavigate({ name: 'book', tourId: featured.id })}
-                    className="flex-1 min-h-[46px] px-3.5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    className="flex-1 min-h-[48px] px-3.5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap"
                   >
                     예약 신청
                     <ArrowRight className="w-4 h-4 text-[#C9A55C]" />
@@ -373,7 +373,7 @@ export const MemberHomePage: React.FC<MemberHomePageProps> = ({
         <div className="flex items-center justify-between gap-4 pb-3 border-b border-[#E4DFD3]">
           <div className="flex items-center gap-2">
             <Bell className="w-4 h-4 text-[#C9A55C]" />
-            <h2 className="text-base font-bold text-[#0F3D2E]">
+            <h2 className="text-lg font-bold text-[#0F3D2E]">
               라운지 주요 공지사항
             </h2>
           </div>

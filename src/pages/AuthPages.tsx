@@ -161,7 +161,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
           <div className="font-serif-accent text-xs tracking-[0.2em] text-[#8C6D2B] uppercase">
             Private Members Lounge
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#0F3D2E] mt-1 tracking-tight">
+          <h1 className="text-2xl font-bold text-[#0F3D2E] mt-1 tracking-tight">
             그린 디스커버리
           </h1>
           <p className="text-xs text-[#5C645E] mt-1">
@@ -329,7 +329,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
                 <button
                   type="button"
                   onClick={handleValidateInvite}
-                  className="min-h-[44px] px-3.5 rounded-xl border border-[#0F3D2E] text-xs font-semibold text-[#0F3D2E] hover:bg-[#0F3D2E] hover:text-white whitespace-nowrap shrink-0 transition-colors"
+                  className="min-h-[44px] px-3.5 rounded-xl border border-[#0F3D2E] text-sm font-semibold text-[#0F3D2E] hover:bg-[#0F3D2E] hover:text-white whitespace-nowrap shrink-0 transition-colors"
                 >
                   코드 확인
                 </button>
@@ -455,7 +455,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
             </button>
 
             <div>
-              <h2 className="text-base font-bold text-[#0F3D2E]">비밀번호 재설정</h2>
+              <h2 className="text-lg font-bold text-[#0F3D2E]">비밀번호 재설정</h2>
               <p className="text-xs text-[#5C645E] mt-1">
                 가입 시 등록한 이메일 주소를 입력하시면 재설정 안내를 보내드립니다.
               </p>
@@ -529,7 +529,7 @@ export const PendingApprovalPage: React.FC<{
           <div className="w-14 h-14 mx-auto rounded-full bg-[#C9A55C]/15 border border-[#C9A55C]/40 flex items-center justify-center text-[#8C6D2B]">
             <Clock className="w-7 h-7" />
           </div>
-          <h1 className="text-xl font-bold text-[#0F3D2E]">
+          <h1 className="text-2xl font-bold text-[#0F3D2E]">
             관리자 승인 확인 중입니다
           </h1>
           <p className="text-sm text-[#5C645E] leading-relaxed max-w-md mx-auto">

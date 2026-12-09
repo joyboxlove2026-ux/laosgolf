@@ -371,7 +371,7 @@ export const TourDetailPage: React.FC<TourDetailPageProps> = ({
           {/* 6. 포함 · 불포함 체크리스트 */}
           <section id="sec-fees" className="scroll-mt-20 rounded-xl bg-white border border-[#E4DFD3] p-4 sm:p-6 grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-3">
-              <h2 className="text-base font-bold text-[#0F3D2E] flex items-center gap-2">
+              <h2 className="text-lg font-bold text-[#0F3D2E] flex items-center gap-2">
                 <Check className="w-4 h-4 text-[#2F7A4F]" />
                 포함 사항
               </h2>
@@ -491,7 +491,7 @@ export const TourDetailPage: React.FC<TourDetailPageProps> = ({
               <button
                 type="button"
                 onClick={() => setInquiryOpen(true)}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-lg border border-[#0F3D2E] text-xs font-semibold text-[#0F3D2E] hover:bg-[#0F3D2E] hover:text-white transition-colors"
+                className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl border border-[#0F3D2E] text-sm font-semibold text-[#0F3D2E] hover:bg-[#0F3D2E] hover:text-white transition-colors"
               >
                 <MessageCircle className="w-3.5 h-3.5" />
                 카톡 1:1 문의
@@ -576,7 +576,7 @@ export const TourDetailPage: React.FC<TourDetailPageProps> = ({
               <button
                 type="button"
                 onClick={() => onNavigate({ name: 'book', tourId: tour.id })}
-                className="w-full min-h-[48px] rounded-xl bg-[#0F3D2E] text-white text-sm font-bold hover:bg-[#0A2B20] transition-colors flex items-center justify-center gap-2"
+                className="w-full min-h-[48px] rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] transition-colors flex items-center justify-center gap-2"
               >
                 <UserCheck className="w-4 h-4 text-[#C9A55C]" />
                 예약 신청하기
@@ -616,7 +616,7 @@ export const TourDetailPage: React.FC<TourDetailPageProps> = ({
           <button
             type="button"
             onClick={() => onNavigate({ name: 'book', tourId: tour.id })}
-            className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-bold hover:bg-[#0A2B20] transition-colors whitespace-nowrap"
+            className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] transition-colors whitespace-nowrap"
           >
             예약 신청
           </button>

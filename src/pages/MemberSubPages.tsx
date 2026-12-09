@@ -175,7 +175,7 @@ export const MyBookingsPage: React.FC<{
                     <button
                       type="button"
                       onClick={() => setQuoteTarget(bk)}
-                      className="min-h-[40px] px-4 rounded-lg bg-[#0F3D2E] text-white text-xs font-semibold hover:bg-[#0A2B20] inline-flex items-center gap-1.5 transition-colors"
+                      className="min-h-[44px] px-4 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] inline-flex items-center gap-1.5 transition-colors"
                     >
                       <FileText className="w-3.5 h-3.5 text-[#C9A55C]" />
                       {bk.finalUsdCents ? '확정 견적서 PDF' : '예상 견적서 PDF'}
@@ -389,7 +389,7 @@ export const NoticePage: React.FC<{ notices: NoticeRecord[] }> = ({ notices }) =
                 </span>
               )}
             </div>
-            <h2 className="text-base sm:text-lg font-bold text-[#0F3D2E] flex items-center gap-2">
+            <h2 className="text-lg font-bold text-[#0F3D2E] flex items-center gap-2">
               <Bell className="w-4 h-4 text-[#2F7A4F] shrink-0" />
               {n.title}
             </h2>

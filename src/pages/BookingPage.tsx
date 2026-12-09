@@ -234,7 +234,7 @@ export const BookingPage: React.FC<BookingPageProps> = ({
           {step === 1 && (
             <div className="rounded-xl bg-white border border-[#E4DFD3] p-6 space-y-6">
               <div>
-                <h1 className="text-xl font-bold text-[#0F3D2E]">출발 일정 및 인원 선택</h1>
+                <h1 className="text-2xl font-bold text-[#0F3D2E]">출발 일정 및 인원 선택</h1>
                 <p className="text-xs text-[#5C645E] mt-1">
                   선택한 출발일 기준으로 주말·공휴일 티오프 라운드가 자동 계산됩니다.
                 </p>
@@ -330,7 +330,7 @@ export const BookingPage: React.FC<BookingPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setStep(2)}
-                  className="min-h-[48px] px-6 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] inline-flex items-center gap-2"
+                  className="min-h-[44px] px-6 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] inline-flex items-center gap-2"
                 >
                   다음: 호텔 및 옵션 선택
                   <ArrowRight className="w-4 h-4 text-[#C9A55C]" />
@@ -342,7 +342,7 @@ export const BookingPage: React.FC<BookingPageProps> = ({
           {step === 2 && (
             <div className="rounded-xl bg-white border border-[#E4DFD3] p-6 space-y-6">
               <div>
-                <h1 className="text-xl font-bold text-[#0F3D2E]">호텔 등급 및 추가 옵션</h1>
+                <h1 className="text-2xl font-bold text-[#0F3D2E]">호텔 등급 및 추가 옵션</h1>
                 <p className="text-xs text-[#5C645E] mt-1">
                   선택 즉시 오른쪽 예상 금액 계산기에 실시간으로 반영됩니다.
                 </p>
@@ -482,7 +482,7 @@ export const BookingPage: React.FC<BookingPageProps> = ({
                 <button
                   type="button"
                   onClick={() => setStep(3)}
-                  className="min-h-[48px] px-6 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] inline-flex items-center gap-2"
+                  className="min-h-[44px] px-6 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] inline-flex items-center gap-2"
                 >
                   다음: 요청사항 및 최종 확인
                   <ArrowRight className="w-4 h-4 text-[#C9A55C]" />
@@ -494,7 +494,7 @@ export const BookingPage: React.FC<BookingPageProps> = ({
           {step === 3 && (
             <div className="rounded-xl bg-white border border-[#E4DFD3] p-6 space-y-6">
               <div>
-                <h1 className="text-xl font-bold text-[#0F3D2E]">요청사항 및 예약 신청 확인</h1>
+                <h1 className="text-2xl font-bold text-[#0F3D2E]">요청사항 및 예약 신청 확인</h1>
                 <p className="text-xs text-[#5C645E] mt-1">
                   선호 티오프 시간대나 항공편 스케줄을 남겨주시면 확정 시 반영해 드립니다.
                 </p>
@@ -557,7 +557,7 @@ export const BookingPage: React.FC<BookingPageProps> = ({
                   type="button"
                   disabled={submitting}
                   onClick={handleSubmit}
-                  className="min-h-[48px] px-7 rounded-xl bg-[#0F3D2E] text-white text-sm font-bold hover:bg-[#0A2B20] disabled:opacity-60 inline-flex items-center gap-2 transition-colors"
+                  className="min-h-[44px] px-7 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] disabled:opacity-60 inline-flex items-center gap-2 transition-colors"
                 >
                   <CheckCircle2 className="w-4 h-4 text-[#C9A55C]" />
                   {submitting ? '신청 접수 중...' : '예약 신청 완료하기'}
@@ -639,7 +639,7 @@ export const BookingPage: React.FC<BookingPageProps> = ({
               setStep((s) => (s === 1 ? 2 : 3));
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-bold whitespace-nowrap shrink-0"
+            className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold whitespace-nowrap shrink-0"
           >
             다음 단계
           </button>
@@ -648,7 +648,7 @@ export const BookingPage: React.FC<BookingPageProps> = ({
             type="button"
             disabled={submitting}
             onClick={handleSubmit}
-            className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-bold whitespace-nowrap shrink-0 disabled:opacity-60"
+            className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold whitespace-nowrap shrink-0 disabled:opacity-60"
           >
             {submitting ? '접수 중...' : '신청 완료'}
           </button>

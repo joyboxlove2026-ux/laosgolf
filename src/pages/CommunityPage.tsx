@@ -181,14 +181,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ user, onNavigate }
           <div className="font-serif-accent text-xs tracking-widest text-[#8C6D2B] uppercase">
             Member Community &amp; Reviews
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#0F3D2E] mt-0.5">
+          <h1 className="text-2xl font-bold text-[#0F3D2E] mt-0.5">
             동문 회원 라운딩 후기 &amp; 소통 게시판
           </h1>
         </div>
         <button
           type="button"
           onClick={() => setWriteOpen(true)}
-          className="min-h-[46px] px-4 rounded-xl bg-[#0F3D2E] text-white text-sm font-bold hover:bg-[#0A2B20] transition-colors flex items-center justify-center gap-2 whitespace-nowrap self-start sm:self-auto"
+          className="min-h-[44px] px-4 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] transition-colors flex items-center justify-center gap-2 whitespace-nowrap self-start sm:self-auto"
         >
           <Plus className="w-4 h-4 text-[#C9A55C]" />
           글 작성하기
@@ -351,7 +351,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ user, onNavigate }
               />
               <button
                 type="submit"
-                className="min-h-[46px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                className="min-h-[44px] px-5 rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] transition-colors flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Send className="w-4 h-4 text-[#C9A55C]" />
                 등록
@@ -404,7 +404,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ user, onNavigate }
                   )}
                 </div>
 
-                <h2 className="text-base sm:text-lg font-bold text-[#1F2421] group-hover:text-[#0F3D2E] transition-colors">
+                <h2 className="text-lg font-bold text-[#1F2421] group-hover:text-[#0F3D2E] transition-colors">
                   {post.title}
                 </h2>
 
@@ -544,7 +544,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ user, onNavigate }
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="flex-1 min-h-[48px] rounded-xl bg-[#0F3D2E] text-white text-sm font-bold hover:bg-[#0A2B20] disabled:opacity-50"
+                  className="flex-1 min-h-[48px] rounded-xl bg-[#0F3D2E] text-white text-sm font-semibold hover:bg-[#0A2B20] disabled:opacity-50"
                 >
                   {submitting ? '등록 중...' : '등록하기'}
                 </button>
