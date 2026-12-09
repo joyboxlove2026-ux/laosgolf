@@ -22,6 +22,7 @@ export type AppRoute =
   | { name: 'bookings' }
   | { name: 'profile' }
   | { name: 'notice' }
+  | { name: 'community' }
   | { name: 'admin'; tab?: string };
 
 interface ShellLayoutProps {
@@ -203,6 +204,17 @@ export const ShellLayout: React.FC<ShellLayoutProps> = ({
               }`}
             >
               내 예약
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate({ name: 'community' })}
+              className={`py-1.5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                isNavActive('community')
+                  ? 'border-[#C9A55C] text-[#F7F5EF]'
+                  : 'border-transparent text-[#F7F5EF]/75 hover:text-[#F7F5EF]'
+              }`}
+            >
+              동문 커뮤니티
             </button>
             <button
               type="button"

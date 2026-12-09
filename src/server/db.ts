@@ -141,6 +141,32 @@ db.exec(`
     after_val TEXT,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS community_posts (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    author_company TEXT,
+    author_grade TEXT NOT NULL,
+    category TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    rating INTEGER,
+    views_count INTEGER DEFAULT 0,
+    likes_count INTEGER DEFAULT 0,
+    comments_count INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS community_comments (
+    id TEXT PRIMARY KEY,
+    post_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    author_name TEXT NOT NULL,
+    author_grade TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
 `);
 
 export function hashPassword(password: string): string {
@@ -417,6 +443,25 @@ function seedDatabaseIfEmpty() {
   insertAudit.run('aud-1', 'usr-admin', '이정훈', '예약 입금 확인', 'GD-202612-002 (박지연 · 서울투어 파트너스)', '확정 (입금 대기)', '입금 완료 ($2,200)', '2026-12-05T09:00:00.000Z');
   insertAudit.run('aud-2', 'usr-admin', '이정훈', '예약 금액 확정', 'GD-202612-001 (김민수)', '신청 ($2,290 예상)', '확정 ($2,280)', '2026-12-04T02:15:00.000Z');
   insertAudit.run('aud-3', 'usr-admin', '이정훈', '초대코드 발급', 'PARTNER-KR01', '-', '파트너 등급 / 최대 15회', now);
+
+  // Seed community posts
+  const insertPost = db.prepare(`
+    INSERT INTO community_posts (id, user_id, author_name, author_company, author_grade, category, title, body, rating, views_count, likes_count, comments_count, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  insertPost.run('pst-1', 'usr-member', '김민수', '강남 이글스 동호회', 'member', '후기', '비엔티안 54홀 자유형 다녀왔습니다 — 레이크뷰 정말 환상적이네요', '강남 이글스 동호회 회원들끼리 4인 1조로 다녀왔습니다. 공항에서 20분 거리에 있는 레이크뷰 C.C는 워터 해저드가 아름답고 페어웨이가 깔끔해서 두 번이나 돌고 싶을 정도였습니다. 메콩 리조트 숙박과 전통안마 1.5시간도 완벽했습니다. 노옵션 노쇼핑이라 피곤하지 않게 골프에만 집중할 수 있었네요.', 5, 142, 18, 2, '2026-12-04T10:00:00.000Z');
+  insertPost.run('pst-2', 'usr-partner', '박지연', '서울투어 파트너스', 'partner', '동행모집', '1월 중순 비엔티안 72홀 프리미엄 조인 2분 모십니다', '안녕하세요! 1월 14일 출발 비엔티안 72홀 일정으로 예약 확정된 팀입니다. 현재 동반 부부 또는 남성 골퍼 2분 비어있어 조인 원하시는 분 찾습니다. 전용 미니밴과 4.5성 리조트 고정이며, 카톡으로 편하게 연락 주세요!', null, 98, 9, 1, '2026-12-06T14:30:00.000Z');
+  insertPost.run('pst-3', 'usr-member', '김민수', '강남 이글스 동호회', 'member', '질문팁', '롱비엔 C.C 캐디 팁 및 싱글카트 비용 문의드립니다', '다음 주에 첫 방문 예정인데 롱비엔 C.C 캐디 팁은 현지 화폐로 얼마 정도 드리는 게 적당한가요? 그리고 싱글카트 이용 후기가 궁금합니다.', null, 115, 6, 2, '2026-12-07T09:15:00.000Z');
+
+  // Seed community comments
+  const insertComment = db.prepare(`
+    INSERT INTO community_comments (id, post_id, user_id, author_name, author_grade, body, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  insertComment.run('cmt-1', 'pst-1', 'usr-admin', '이정훈', 'admin', '만족하셨다니 다행입니다! 다음 동계 시즌에도 최상의 티타임으로 모시겠습니다.', '2026-12-04T11:20:00.000Z');
+  insertComment.run('cmt-2', 'pst-1', 'usr-partner', '박지연', 'partner', '레이크뷰 그린 스피드 정말 좋죠. 후기 사진 멋지네요!', '2026-12-04T14:10:00.000Z');
+  insertComment.run('cmt-3', 'pst-2', 'usr-member', '김민수', 'member', '혹시 3박 4일 일정인가요 아니면 4박 5일인가요? 쪽지 드렸습니다.', '2026-12-06T16:00:00.000Z');
+  insertComment.run('cmt-4', 'pst-3', 'usr-admin', '이정훈', 'admin', '캐디 팁은 18홀 기준 30만~35만 킵($14~15 상당) 정도 직접 전달해 주시면 됩니다. 싱글카트는 $15 추가로 매우 쾌적합니다.', '2026-12-07T10:00:00.000Z');
 }
 
 seedDatabaseIfEmpty();
@@ -539,6 +584,36 @@ export function getStore(): StoreData {
     createdAt: r.created_at,
   }));
 
+  const postsStmt = db.prepare('SELECT * FROM community_posts ORDER BY created_at DESC');
+  const postsRows = postsStmt.all() as any[];
+  const communityPosts: any[] = postsRows.map((r) => ({
+    id: r.id,
+    userId: r.user_id,
+    authorName: r.author_name,
+    authorCompany: r.author_company,
+    authorGrade: r.author_grade,
+    category: r.category,
+    title: r.title,
+    body: r.body,
+    rating: r.rating ?? undefined,
+    viewsCount: r.views_count,
+    likesCount: r.likes_count,
+    commentsCount: r.comments_count,
+    createdAt: r.created_at,
+  }));
+
+  const commentsStmt = db.prepare('SELECT * FROM community_comments ORDER BY created_at ASC');
+  const commentsRows = commentsStmt.all() as any[];
+  const communityComments: any[] = commentsRows.map((r) => ({
+    id: r.id,
+    postId: r.post_id,
+    userId: r.user_id,
+    authorName: r.author_name,
+    authorGrade: r.author_grade,
+    body: r.body,
+    createdAt: r.created_at,
+  }));
+
   const auditsStmt = db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 200');
   const auditsRows = auditsStmt.all() as any[];
   const auditLogs: AuditLogRecord[] = auditsRows.map((r) => ({
@@ -559,6 +634,8 @@ export function getStore(): StoreData {
     tourPrices,
     bookings,
     notices,
+    communityPosts,
+    communityComments,
     auditLogs,
   };
 }
@@ -641,6 +718,29 @@ export function saveStore(data: StoreData): void {
     `);
     for (const n of data.notices) {
       insertNotice.run(n.id, n.title, n.category, n.body, n.isPinned ? 1 : 0, n.createdAt);
+    }
+
+    // Community Posts
+    db.exec('DELETE FROM community_posts;');
+    const insertPost = db.prepare(`
+      INSERT INTO community_posts (id, user_id, author_name, author_company, author_grade, category, title, body, rating, views_count, likes_count, comments_count, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const p of data.communityPosts) {
+      insertPost.run(
+        p.id, p.userId, p.authorName, p.authorCompany, p.authorGrade, p.category,
+        p.title, p.body, p.rating ?? null, p.viewsCount, p.likesCount, p.commentsCount, p.createdAt
+      );
+    }
+
+    // Community Comments
+    db.exec('DELETE FROM community_comments;');
+    const insertComment = db.prepare(`
+      INSERT INTO community_comments (id, post_id, user_id, author_name, author_grade, body, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const c of data.communityComments) {
+      insertComment.run(c.id, c.postId, c.userId, c.authorName, c.authorGrade, c.body, c.createdAt);
     }
 
     // Audit Logs

@@ -13,7 +13,15 @@ import {
   toSafeUser,
   verifyPassword,
 } from './src/server/db.ts';
-import type { BookingRecord, BookingStatus, UserGrade, UserRecord } from './src/server/types.ts';
+import type {
+  BookingRecord,
+  BookingStatus,
+  CommunityCategory,
+  CommunityCommentRecord,
+  CommunityPostRecord,
+  UserGrade,
+  UserRecord,
+} from './src/server/types.ts';
 import {
   getCourseWeather,
   VIENTIANE_COURSES,
@@ -500,6 +508,125 @@ async function startServer() {
         code: 'GMP_WEATHER_ERROR',
       });
     }
+  });
+
+  // ---------------- COMMUNITY BOARD ----------------
+  app.get('/api/community/posts', requireApprovedMember, (req: AuthRequest, res) => {
+    const store = getStore();
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
+    let posts = store.communityPosts;
+    if (category && category !== '전체') {
+      posts = posts.filter((p) => p.category === category);
+    }
+    return res.json({ posts });
+  });
+
+  app.get('/api/community/posts/:id', requireApprovedMember, (req: AuthRequest, res) => {
+    const store = getStore();
+    const post = store.communityPosts.find((p) => p.id === req.params.id);
+    if (!post) {
+      return res.status(404).json({ error: '게시글을 찾을 수 없습니다.' });
+    }
+    post.viewsCount += 1;
+    saveStore(store);
+
+    const comments = store.communityComments.filter((c) => c.postId === post.id);
+    return res.json({ post, comments });
+  });
+
+  app.post('/api/community/posts', requireApprovedMember, (req: AuthRequest, res) => {
+    const user = req.currentUser!;
+    const { category, title, body, rating } = req.body ?? {};
+    const validCategories = ['후기', '동행모집', '질문팁', '자유'];
+
+    if (!category || !validCategories.includes(category)) {
+      return res.status(400).json({ error: '올바른 카테고리를 선택해 주세요.' });
+    }
+    if (!title || typeof title !== 'string' || !title.trim()) {
+      return res.status(400).json({ error: '제목을 입력해 주세요.' });
+    }
+    if (!body || typeof body !== 'string' || !body.trim()) {
+      return res.status(400).json({ error: '내용을 입력해 주세요.' });
+    }
+
+    const store = getStore();
+    const newPost: CommunityPostRecord = {
+      id: `pst-${crypto.randomUUID().slice(0, 8)}`,
+      userId: user.id,
+      authorName: user.name,
+      authorCompany: user.company || '동문 회원',
+      authorGrade: user.grade,
+      category: category as CommunityCategory,
+      title: title.trim(),
+      body: body.trim(),
+      rating: category === '후기' && typeof rating === 'number' ? Math.max(1, Math.min(5, rating)) : undefined,
+      viewsCount: 1,
+      likesCount: 0,
+      commentsCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+
+    store.communityPosts.unshift(newPost);
+    saveStore(store);
+    return res.status(201).json({ post: newPost });
+  });
+
+  app.post('/api/community/posts/:id/like', requireApprovedMember, (req: AuthRequest, res) => {
+    const store = getStore();
+    const post = store.communityPosts.find((p) => p.id === req.params.id);
+    if (!post) {
+      return res.status(404).json({ error: '게시글을 찾을 수 없습니다.' });
+    }
+    post.likesCount += 1;
+    saveStore(store);
+    return res.json({ post });
+  });
+
+  app.post('/api/community/posts/:id/comments', requireApprovedMember, (req: AuthRequest, res) => {
+    const user = req.currentUser!;
+    const { body } = req.body ?? {};
+    if (!body || typeof body !== 'string' || !body.trim()) {
+      return res.status(400).json({ error: '댓글 내용을 입력해 주세요.' });
+    }
+
+    const store = getStore();
+    const post = store.communityPosts.find((p) => p.id === req.params.id);
+    if (!post) {
+      return res.status(404).json({ error: '게시글을 찾을 수 없습니다.' });
+    }
+
+    const newComment: CommunityCommentRecord = {
+      id: `cmt-${crypto.randomUUID().slice(0, 8)}`,
+      postId: post.id,
+      userId: user.id,
+      authorName: user.name,
+      authorGrade: user.grade,
+      body: body.trim(),
+      createdAt: new Date().toISOString(),
+    };
+
+    store.communityComments.push(newComment);
+    post.commentsCount += 1;
+    saveStore(store);
+    return res.status(201).json({ comment: newComment, post });
+  });
+
+  app.delete('/api/community/posts/:id', requireApprovedMember, (req: AuthRequest, res) => {
+    const user = req.currentUser!;
+    const store = getStore();
+    const idx = store.communityPosts.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      return res.status(404).json({ error: '게시글을 찾을 수 없습니다.' });
+    }
+    const post = store.communityPosts[idx];
+    if (post.userId !== user.id && user.grade !== 'admin') {
+      return res.status(403).json({ error: '삭제 권한이 없습니다.' });
+    }
+
+    store.communityPosts.splice(idx, 1);
+    store.communityComments = store.communityComments.filter((c) => c.postId !== post.id);
+    saveStore(store);
+    return res.json({ ok: true });
   });
 
   // ---------------- ADMIN ROUTES ----------------

@@ -195,6 +195,34 @@ export interface NoticeRecord {
   createdAt: string;
 }
 
+export type CommunityCategory = '후기' | '동행모집' | '질문팁' | '자유';
+
+export interface CommunityCommentRecord {
+  id: string;
+  postId: string;
+  userId: string;
+  authorName: string;
+  authorGrade: UserGrade;
+  body: string;
+  createdAt: string;
+}
+
+export interface CommunityPostRecord {
+  id: string;
+  userId: string;
+  authorName: string;
+  authorCompany: string;
+  authorGrade: UserGrade;
+  category: CommunityCategory;
+  title: string;
+  body: string;
+  rating?: number;
+  viewsCount: number;
+  likesCount: number;
+  commentsCount: number;
+  createdAt: string;
+}
+
 export interface AuditLogRecord {
   id: string;
   adminId: string;
@@ -213,6 +241,8 @@ export interface StoreData {
   tourPrices: TourPrice[];
   bookings: BookingRecord[];
   notices: NoticeRecord[];
+  communityPosts: CommunityPostRecord[];
+  communityComments: CommunityCommentRecord[];
   auditLogs: AuditLogRecord[];
 }
 
