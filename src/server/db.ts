@@ -1,7 +1,4 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type {
   AuditLogRecord,
   BookingRecord,
@@ -15,17 +12,17 @@ import type {
   UserRecord,
 } from './types.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_PATH = path.join(DATA_DIR, 'database.sqlite');
+// ---------------------------------------------------------------------------
+// Cloudflare D1 binding. The Worker entry calls setDb(env.DB) on every request.
+// ---------------------------------------------------------------------------
+let currentDb: D1Database | null = null;
+let initPromise: Promise<void> | null = null;
 
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+export function setDb(db: D1Database): void {
+  currentDb = db;
 }
 
-const db = new DatabaseSync(DB_PATH);
-
-// Initialize SQLite schema
-db.exec(`
+const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     email TEXT UNIQUE NOT NULL,
@@ -167,21 +164,71 @@ db.exec(`
     body TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
-`);
 
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${hash}`;
+  CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+`;
+
+/** Creates tables (idempotent) and seeds demo data on first use. */
+async function getDb(): Promise<D1Database> {
+  if (!currentDb) throw new Error('D1 database binding (DB) is not configured.');
+  const db = currentDb;
+  if (!initPromise) {
+    initPromise = (async () => {
+      const statements = SCHEMA_SQL.split(';')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => db.prepare(s));
+      await db.batch(statements);
+      await seedDatabaseIfEmpty(db);
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
+  }
+  await initPromise;
+  return db;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
-  const [salt, key] = stored.split(':');
-  if (!salt || !key) return false;
-  const keyBuffer = Buffer.from(key, 'hex');
-  const derivedBuffer = crypto.scryptSync(password, salt, 64);
-  if (keyBuffer.length !== derivedBuffer.length) return false;
-  return crypto.timingSafeEqual(keyBuffer, derivedBuffer);
+// ---------------------------------------------------------------------------
+// Password hashing: PBKDF2-SHA256 via WebCrypto (native, fast enough for Workers)
+// ---------------------------------------------------------------------------
+const PBKDF2_ITERATIONS = 100_000; // Workers' maximum
+
+function toHex(buf: ArrayBuffer | Uint8Array): string {
+  return Array.from(new Uint8Array(buf as ArrayBuffer), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function fromHex(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+async function derive(password: string, salt: Uint8Array, iterations: number): Promise<Uint8Array> {
+  const key = await globalThis.crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await globalThis.crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations }, key, 512);
+  return new Uint8Array(bits);
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const hash = await derive(password, salt, PBKDF2_ITERATIONS);
+  return `pbkdf2$${PBKDF2_ITERATIONS}$${toHex(salt)}$${toHex(hash)}`;
+}
+
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const [scheme, iterStr, saltHex, keyHex] = stored.split('$');
+  if (scheme !== 'pbkdf2' || !iterStr || !saltHex || !keyHex) return false;
+  const expected = fromHex(keyHex);
+  const actual = await derive(password, fromHex(saltHex), Number(iterStr));
+  if (expected.length !== actual.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];
+  return diff === 0;
 }
 
 export function toSafeUser(user: UserRecord): SafeUser {
@@ -199,10 +246,63 @@ export function toSafeUser(user: UserRecord): SafeUser {
   };
 }
 
-function seedDatabaseIfEmpty() {
-  const userCountStmt = db.prepare('SELECT COUNT(*) as cnt FROM users');
-  const row = userCountStmt.get() as { cnt: number };
-  if (row.cnt > 0) return;
+function mapUser(r: any): UserRecord {
+  return {
+    id: r.id,
+    email: r.email,
+    passwordHash: r.password_hash,
+    name: r.name,
+    phone: r.phone,
+    kakaoId: r.kakao_id,
+    company: r.company,
+    grade: r.grade as UserGrade,
+    inviteId: r.invite_id,
+    approvedAt: r.approved_at,
+    failedAttempts: r.failed_attempts,
+    lockedUntil: r.locked_until,
+    memo: r.memo,
+    createdAt: r.created_at,
+  };
+}
+
+export async function getUserById(id: string): Promise<UserRecord | null> {
+  const db = await getDb();
+  const row = await db.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+  return row ? mapUser(row) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Sessions (D1-backed so they survive across Worker isolates)
+// ---------------------------------------------------------------------------
+export const sessionStore = {
+  async get(token: string): Promise<{ userId: string; expiresAt: number } | null> {
+    const db = await getDb();
+    const row = await db.prepare('SELECT user_id, expires_at FROM sessions WHERE token = ?').bind(token).first<{ user_id: string; expires_at: number }>();
+    return row ? { userId: row.user_id, expiresAt: row.expires_at } : null;
+  },
+  async set(token: string, entry: { userId: string; expiresAt: number }): Promise<void> {
+    const db = await getDb();
+    await db.batch([
+      db.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(Date.now()),
+      db.prepare('INSERT OR REPLACE INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)').bind(token, entry.userId, entry.expiresAt),
+    ]);
+  },
+  async delete(token: string): Promise<void> {
+    const db = await getDb();
+    await db.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
+  },
+};
+
+async function seedDatabaseIfEmpty(db: D1Database) {
+  const row = await db.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
+  if (row && row.cnt > 0) return;
+
+  const stmts: D1PreparedStatement[] = [];
+  const run = (stmt: D1PreparedStatement, ...args: unknown[]) => {
+    stmts.push(stmt.bind(...args.map((v) => (v === undefined ? null : v))));
+  };
+  const pwAdmin = await hashPassword('admin1234!');
+  const pwGolf = await hashPassword('golf1234!');
 
   const now = new Date().toISOString();
 
@@ -212,8 +312,8 @@ function seedDatabaseIfEmpty() {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
-  insertInvite.run('inv-1', 'GD-VIP-2026', 'member', 30, 2, '2027-12-31', '국내 VIP 동호회 및 개인 골퍼 전용 초대코드', 1, '2026-11-01T09:00:00.000Z');
-  insertInvite.run('inv-2', 'PARTNER-KR01', 'partner', 15, 1, '2027-06-30', '협력 여행사·랜드사 에이전트 B2B 코드', 1, '2026-11-05T09:00:00.000Z');
+  run(insertInvite, 'inv-1', 'GD-VIP-2026', 'member', 30, 2, '2027-12-31', '국내 VIP 동호회 및 개인 골퍼 전용 초대코드', 1, '2026-11-01T09:00:00.000Z');
+  run(insertInvite, 'inv-2', 'PARTNER-KR01', 'partner', 15, 1, '2027-06-30', '협력 여행사·랜드사 에이전트 B2B 코드', 1, '2026-11-05T09:00:00.000Z');
 
   // Seed users
   const insertUser = db.prepare(`
@@ -221,10 +321,10 @@ function seedDatabaseIfEmpty() {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
-  insertUser.run('usr-admin', 'admin@greendiscovery.kr', hashPassword('admin1234!'), '이정훈', '010-2840-9100', 'intragroup_admin', '인트라 그룹 · 그린 디스커버리', 'admin', null, '2026-10-01T00:00:00.000Z', 0, null, '총괄 운영 관리자 (라오스 현지 직영)', '2026-10-01T00:00:00.000Z');
-  insertUser.run('usr-member', 'member@greendiscovery.kr', hashPassword('golf1234!'), '김민수', '010-4512-3388', 'minsoo_golf', '강남 이글스 동호회', 'member', 'inv-1', '2026-11-10T10:20:00.000Z', 0, null, '연 2회 라오스 라운딩 단골 회원', '2026-11-10T09:00:00.000Z');
-  insertUser.run('usr-partner', 'partner@greendiscovery.kr', hashPassword('golf1234!'), '박지연', '010-7789-4210', 'seoultour_jy', '서울투어 파트너스', 'partner', 'inv-2', '2026-11-12T14:00:00.000Z', 0, null, 'B2B VIP 골프 전담 에이전시', '2026-11-12T11:30:00.000Z');
-  insertUser.run('usr-pending', 'pending@greendiscovery.kr', hashPassword('golf1234!'), '최준호', '010-9123-5540', 'junho_choi', '분당 싱글즈', 'pending', 'inv-1', null, 0, null, '신규 가입 신청 — 관리자 승인 대기 중', '2026-12-07T08:15:00.000Z');
+  run(insertUser, 'usr-admin', 'admin@greendiscovery.kr', pwAdmin, '이정훈', '010-2840-9100', 'intragroup_admin', '인트라 그룹 · 그린 디스커버리', 'admin', null, '2026-10-01T00:00:00.000Z', 0, null, '총괄 운영 관리자 (라오스 현지 직영)', '2026-10-01T00:00:00.000Z');
+  run(insertUser, 'usr-member', 'member@greendiscovery.kr', pwGolf, '김민수', '010-4512-3388', 'minsoo_golf', '강남 이글스 동호회', 'member', 'inv-1', '2026-11-10T10:20:00.000Z', 0, null, '연 2회 라오스 라운딩 단골 회원', '2026-11-10T09:00:00.000Z');
+  run(insertUser, 'usr-partner', 'partner@greendiscovery.kr', pwGolf, '박지연', '010-7789-4210', 'seoultour_jy', '서울투어 파트너스', 'partner', 'inv-2', '2026-11-12T14:00:00.000Z', 0, null, 'B2B VIP 골프 전담 에이전시', '2026-11-12T11:30:00.000Z');
+  run(insertUser, 'usr-pending', 'pending@greendiscovery.kr', pwGolf, '최준호', '010-9123-5540', 'junho_choi', '분당 싱글즈', 'pending', 'inv-1', null, 0, null, '신규 가입 신청 — 관리자 승인 대기 중', '2026-12-07T08:15:00.000Z');
 
   // Seed tours
   const insertTour = db.prepare(`
@@ -369,7 +469,7 @@ function seedDatabaseIfEmpty() {
   ];
 
   for (const t of toursData) {
-    insertTour.run(
+    run(insertTour, 
       t.id, t.code, t.title, t.subtitle, t.location, t.nights, t.days, t.holes, t.groupSize, t.summary,
       t.isVisible ? 1 : 0, t.isFeatured ? 1 : 0,
       JSON.stringify(t.items), JSON.stringify(t.options), JSON.stringify(t.media), JSON.stringify(t.itinerary),
@@ -383,12 +483,12 @@ function seedDatabaseIfEmpty() {
     INSERT INTO tour_prices (tour_id, grade, price_usd_cents, price_basis)
     VALUES (?, ?, ?, ?)
   `);
-  insertPrice.run('tour-ttl-3n01v', 'member', 195000, 'per_group');
-  insertPrice.run('tour-ttl-3n01v', 'partner', 178000, 'per_group');
-  insertPrice.run('tour-ttl-3n01v', 'admin', 152000, 'per_group');
-  insertPrice.run('tour-ttl-4n02v', 'member', 264000, 'per_group');
-  insertPrice.run('tour-ttl-4n02v', 'partner', 240000, 'per_group');
-  insertPrice.run('tour-ttl-4n02v', 'admin', 208000, 'per_group');
+  run(insertPrice, 'tour-ttl-3n01v', 'member', 195000, 'per_group');
+  run(insertPrice, 'tour-ttl-3n01v', 'partner', 178000, 'per_group');
+  run(insertPrice, 'tour-ttl-3n01v', 'admin', 152000, 'per_group');
+  run(insertPrice, 'tour-ttl-4n02v', 'member', 264000, 'per_group');
+  run(insertPrice, 'tour-ttl-4n02v', 'partner', 240000, 'per_group');
+  run(insertPrice, 'tour-ttl-4n02v', 'admin', 208000, 'per_group');
 
   // Seed bookings
   const insertBooking = db.prepare(`
@@ -396,7 +496,7 @@ function seedDatabaseIfEmpty() {
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
-  insertBooking.run(
+  run(insertBooking, 
     'bk-1001', 'GD-202612-001', 'usr-member', '김민수', '010-4512-3388', '강남 이글스 동호회', 'member', '김민수 외 3인',
     'tour-ttl-3n01v', 'TTL-3N01V', '비엔티안 54홀 자유형', '2027-01-14', 4, '4.5star', 'local_lao', 0, 1, 0, 2, 'Long Vien 18H',
     '2일차 Lake View 오전 07:30 이전 티오프 선호합니다.', 195000, 229000, 228000, 1412, 'confirmed',
@@ -410,7 +510,7 @@ function seedDatabaseIfEmpty() {
     '2026-12-03T06:30:00.000Z', '2026-12-04T02:15:00.000Z'
   );
 
-  insertBooking.run(
+  run(insertBooking, 
     'bk-1002', 'GD-202612-002', 'usr-partner', '박지연', '010-7789-4210', '서울투어 파트너스', 'partner', '정성호 대표님 팀 (4인)',
     'tour-ttl-3n01v', 'TTL-3N01V', '비엔티안 54홀 자유형', '2027-01-21', 4, '4star', 'korean_speaking', 1, 1, 3, 1, 'Lake View 18H',
     '파트너 대리 예약입니다.', 178000, 222000, 220000, 1412, 'paid',
@@ -431,64 +531,61 @@ function seedDatabaseIfEmpty() {
     INSERT INTO notices (id, title, category, body, is_pinned, created_at)
     VALUES (?, ?, ?, ?, ?, ?)
   `);
-  insertNotice.run('ntc-1', '[필독] 송금일 기준 네이버 송금환율 적용 및 입금 안내', '환율안내', '본 회원 전용 몰의 모든 패키지 금액은 USD 기준이며, 원화 계좌 이체 시 입금 당일 오전 10시 고시 "네이버 송금환율(전신환 매도율)"을 적용합니다.', 1, '2026-12-01T01:00:00.000Z');
-  insertNotice.run('ntc-2', '2026-2027 동계 성수기(12월~2월) Lake View & Long Vien 티타임 안내', '성수기', '12월부터 2월은 비엔티안 건기 최성수기로, 오전 07:00~08:30 골든 티타임이 출발 3주 전 조기 마감되는 경우가 많습니다.', 1, '2026-12-04T03:00:00.000Z');
-  insertNotice.run('ntc-3', 'Long Vien 골프장 카트 및 캐디 매너팁 안내', '골프장', '롱비엔 C.C는 2인 1카트 기준이 기본 포함되어 있으며, 싱글카트 희망 시 $13~$15가 추가됩니다.', 0, '2026-12-06T05:00:00.000Z');
+  run(insertNotice, 'ntc-1', '[필독] 송금일 기준 네이버 송금환율 적용 및 입금 안내', '환율안내', '본 회원 전용 몰의 모든 패키지 금액은 USD 기준이며, 원화 계좌 이체 시 입금 당일 오전 10시 고시 "네이버 송금환율(전신환 매도율)"을 적용합니다.', 1, '2026-12-01T01:00:00.000Z');
+  run(insertNotice, 'ntc-2', '2026-2027 동계 성수기(12월~2월) Lake View & Long Vien 티타임 안내', '성수기', '12월부터 2월은 비엔티안 건기 최성수기로, 오전 07:00~08:30 골든 티타임이 출발 3주 전 조기 마감되는 경우가 많습니다.', 1, '2026-12-04T03:00:00.000Z');
+  run(insertNotice, 'ntc-3', 'Long Vien 골프장 카트 및 캐디 매너팁 안내', '골프장', '롱비엔 C.C는 2인 1카트 기준이 기본 포함되어 있으며, 싱글카트 희망 시 $13~$15가 추가됩니다.', 0, '2026-12-06T05:00:00.000Z');
 
   // Seed audit logs
   const insertAudit = db.prepare(`
     INSERT INTO audit_logs (id, admin_id, admin_name, action, target, before_val, after_val, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  insertAudit.run('aud-1', 'usr-admin', '이정훈', '예약 입금 확인', 'GD-202612-002 (박지연 · 서울투어 파트너스)', '확정 (입금 대기)', '입금 완료 ($2,200)', '2026-12-05T09:00:00.000Z');
-  insertAudit.run('aud-2', 'usr-admin', '이정훈', '예약 금액 확정', 'GD-202612-001 (김민수)', '신청 ($2,290 예상)', '확정 ($2,280)', '2026-12-04T02:15:00.000Z');
-  insertAudit.run('aud-3', 'usr-admin', '이정훈', '초대코드 발급', 'PARTNER-KR01', '-', '파트너 등급 / 최대 15회', now);
+  run(insertAudit, 'aud-1', 'usr-admin', '이정훈', '예약 입금 확인', 'GD-202612-002 (박지연 · 서울투어 파트너스)', '확정 (입금 대기)', '입금 완료 ($2,200)', '2026-12-05T09:00:00.000Z');
+  run(insertAudit, 'aud-2', 'usr-admin', '이정훈', '예약 금액 확정', 'GD-202612-001 (김민수)', '신청 ($2,290 예상)', '확정 ($2,280)', '2026-12-04T02:15:00.000Z');
+  run(insertAudit, 'aud-3', 'usr-admin', '이정훈', '초대코드 발급', 'PARTNER-KR01', '-', '파트너 등급 / 최대 15회', now);
 
   // Seed community posts
   const insertPost = db.prepare(`
     INSERT INTO community_posts (id, user_id, author_name, author_company, author_grade, category, title, body, rating, views_count, likes_count, comments_count, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
-  insertPost.run('pst-1', 'usr-member', '김민수', '강남 이글스 동호회', 'member', '후기', '비엔티안 54홀 자유형 다녀왔습니다 — 레이크뷰 정말 환상적이네요', '강남 이글스 동호회 회원들끼리 4인 1조로 다녀왔습니다. 공항에서 20분 거리에 있는 레이크뷰 C.C는 워터 해저드가 아름답고 페어웨이가 깔끔해서 두 번이나 돌고 싶을 정도였습니다. 메콩 리조트 숙박과 전통안마 1.5시간도 완벽했습니다. 노옵션 노쇼핑이라 피곤하지 않게 골프에만 집중할 수 있었네요.', 5, 142, 18, 2, '2026-12-04T10:00:00.000Z');
-  insertPost.run('pst-2', 'usr-partner', '박지연', '서울투어 파트너스', 'partner', '동행모집', '1월 중순 비엔티안 72홀 프리미엄 조인 2분 모십니다', '안녕하세요! 1월 14일 출발 비엔티안 72홀 일정으로 예약 확정된 팀입니다. 현재 동반 부부 또는 남성 골퍼 2분 비어있어 조인 원하시는 분 찾습니다. 전용 미니밴과 4.5성 리조트 고정이며, 카톡으로 편하게 연락 주세요!', null, 98, 9, 1, '2026-12-06T14:30:00.000Z');
-  insertPost.run('pst-3', 'usr-member', '김민수', '강남 이글스 동호회', 'member', '질문팁', '롱비엔 C.C 캐디 팁 및 싱글카트 비용 문의드립니다', '다음 주에 첫 방문 예정인데 롱비엔 C.C 캐디 팁은 현지 화폐로 얼마 정도 드리는 게 적당한가요? 그리고 싱글카트 이용 후기가 궁금합니다.', null, 115, 6, 2, '2026-12-07T09:15:00.000Z');
+  run(insertPost, 'pst-1', 'usr-member', '김민수', '강남 이글스 동호회', 'member', '후기', '비엔티안 54홀 자유형 다녀왔습니다 — 레이크뷰 정말 환상적이네요', '강남 이글스 동호회 회원들끼리 4인 1조로 다녀왔습니다. 공항에서 20분 거리에 있는 레이크뷰 C.C는 워터 해저드가 아름답고 페어웨이가 깔끔해서 두 번이나 돌고 싶을 정도였습니다. 메콩 리조트 숙박과 전통안마 1.5시간도 완벽했습니다. 노옵션 노쇼핑이라 피곤하지 않게 골프에만 집중할 수 있었네요.', 5, 142, 18, 2, '2026-12-04T10:00:00.000Z');
+  run(insertPost, 'pst-2', 'usr-partner', '박지연', '서울투어 파트너스', 'partner', '동행모집', '1월 중순 비엔티안 72홀 프리미엄 조인 2분 모십니다', '안녕하세요! 1월 14일 출발 비엔티안 72홀 일정으로 예약 확정된 팀입니다. 현재 동반 부부 또는 남성 골퍼 2분 비어있어 조인 원하시는 분 찾습니다. 전용 미니밴과 4.5성 리조트 고정이며, 카톡으로 편하게 연락 주세요!', null, 98, 9, 1, '2026-12-06T14:30:00.000Z');
+  run(insertPost, 'pst-3', 'usr-member', '김민수', '강남 이글스 동호회', 'member', '질문팁', '롱비엔 C.C 캐디 팁 및 싱글카트 비용 문의드립니다', '다음 주에 첫 방문 예정인데 롱비엔 C.C 캐디 팁은 현지 화폐로 얼마 정도 드리는 게 적당한가요? 그리고 싱글카트 이용 후기가 궁금합니다.', null, 115, 6, 2, '2026-12-07T09:15:00.000Z');
 
   // Seed community comments
   const insertComment = db.prepare(`
     INSERT INTO community_comments (id, post_id, user_id, author_name, author_grade, body, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
-  insertComment.run('cmt-1', 'pst-1', 'usr-admin', '이정훈', 'admin', '만족하셨다니 다행입니다! 다음 동계 시즌에도 최상의 티타임으로 모시겠습니다.', '2026-12-04T11:20:00.000Z');
-  insertComment.run('cmt-2', 'pst-1', 'usr-partner', '박지연', 'partner', '레이크뷰 그린 스피드 정말 좋죠. 후기 사진 멋지네요!', '2026-12-04T14:10:00.000Z');
-  insertComment.run('cmt-3', 'pst-2', 'usr-member', '김민수', 'member', '혹시 3박 4일 일정인가요 아니면 4박 5일인가요? 쪽지 드렸습니다.', '2026-12-06T16:00:00.000Z');
-  insertComment.run('cmt-4', 'pst-3', 'usr-admin', '이정훈', 'admin', '캐디 팁은 18홀 기준 30만~35만 킵($14~15 상당) 정도 직접 전달해 주시면 됩니다. 싱글카트는 $15 추가로 매우 쾌적합니다.', '2026-12-07T10:00:00.000Z');
+  run(insertComment, 'cmt-1', 'pst-1', 'usr-admin', '이정훈', 'admin', '만족하셨다니 다행입니다! 다음 동계 시즌에도 최상의 티타임으로 모시겠습니다.', '2026-12-04T11:20:00.000Z');
+  run(insertComment, 'cmt-2', 'pst-1', 'usr-partner', '박지연', 'partner', '레이크뷰 그린 스피드 정말 좋죠. 후기 사진 멋지네요!', '2026-12-04T14:10:00.000Z');
+  run(insertComment, 'cmt-3', 'pst-2', 'usr-member', '김민수', 'member', '혹시 3박 4일 일정인가요 아니면 4박 5일인가요? 쪽지 드렸습니다.', '2026-12-06T16:00:00.000Z');
+  run(insertComment, 'cmt-4', 'pst-3', 'usr-admin', '이정훈', 'admin', '캐디 팁은 18홀 기준 30만~35만 킵($14~15 상당) 정도 직접 전달해 주시면 됩니다. 싱글카트는 $15 추가로 매우 쾌적합니다.', '2026-12-07T10:00:00.000Z');
+
+  // D1 batch = single atomic transaction. Chunk to stay well under per-request limits.
+  for (let i = 0; i < stmts.length; i += 50) {
+    await db.batch(stmts.slice(i, i + 50));
+  }
 }
 
-seedDatabaseIfEmpty();
+export async function getStore(): Promise<StoreData> {
+  const db = await getDb();
+  const batch = await db.batch([
+    db.prepare('SELECT * FROM users ORDER BY created_at DESC'),
+    db.prepare('SELECT * FROM invites ORDER BY created_at DESC'),
+    db.prepare('SELECT * FROM tours'),
+    db.prepare('SELECT * FROM tour_prices'),
+    db.prepare('SELECT * FROM bookings ORDER BY created_at DESC'),
+    db.prepare('SELECT * FROM notices ORDER BY created_at DESC'),
+    db.prepare('SELECT * FROM community_posts ORDER BY created_at DESC'),
+    db.prepare('SELECT * FROM community_comments ORDER BY created_at ASC'),
+    db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 200'),
+  ]);
+  const usersRows = batch[0].results as any[];
+  const users: UserRecord[] = usersRows.map(mapUser);
 
-export function getStore(): StoreData {
-  // Read all tables into StoreData structure
-  const usersStmt = db.prepare('SELECT * FROM users ORDER BY created_at DESC');
-  const usersRows = usersStmt.all() as any[];
-  const users: UserRecord[] = usersRows.map((r) => ({
-    id: r.id,
-    email: r.email,
-    passwordHash: r.password_hash,
-    name: r.name,
-    phone: r.phone,
-    kakaoId: r.kakao_id,
-    company: r.company,
-    grade: r.grade as UserGrade,
-    inviteId: r.invite_id,
-    approvedAt: r.approved_at,
-    failedAttempts: r.failed_attempts,
-    lockedUntil: r.locked_until,
-    memo: r.memo,
-    createdAt: r.created_at,
-  }));
-
-  const invitesStmt = db.prepare('SELECT * FROM invites ORDER BY created_at DESC');
-  const invitesRows = invitesStmt.all() as any[];
+  const invitesRows = batch[1].results as any[];
   const invites: InviteRecord[] = invitesRows.map((r) => ({
     id: r.id,
     code: r.code,
@@ -501,8 +598,7 @@ export function getStore(): StoreData {
     createdAt: r.created_at,
   }));
 
-  const toursStmt = db.prepare('SELECT * FROM tours');
-  const toursRows = toursStmt.all() as any[];
+  const toursRows = batch[2].results as any[];
   const tours: TourRecord[] = toursRows.map((r) => ({
     id: r.id,
     code: r.code,
@@ -529,8 +625,7 @@ export function getStore(): StoreData {
     faqs: JSON.parse(r.faqs_json),
   }));
 
-  const pricesStmt = db.prepare('SELECT * FROM tour_prices');
-  const pricesRows = pricesStmt.all() as any[];
+  const pricesRows = batch[3].results as any[];
   const tourPrices = pricesRows.map((r) => ({
     tourId: r.tour_id,
     grade: r.grade as 'member' | 'partner' | 'admin',
@@ -538,8 +633,7 @@ export function getStore(): StoreData {
     priceBasis: r.price_basis,
   }));
 
-  const bookingsStmt = db.prepare('SELECT * FROM bookings ORDER BY created_at DESC');
-  const bookingsRows = bookingsStmt.all() as any[];
+  const bookingsRows = batch[4].results as any[];
   const bookings: BookingRecord[] = bookingsRows.map((r) => ({
     id: r.id,
     bookingNumber: r.booking_number,
@@ -573,8 +667,7 @@ export function getStore(): StoreData {
     updatedAt: r.updated_at,
   }));
 
-  const noticesStmt = db.prepare('SELECT * FROM notices ORDER BY created_at DESC');
-  const noticesRows = noticesStmt.all() as any[];
+  const noticesRows = batch[5].results as any[];
   const notices: NoticeRecord[] = noticesRows.map((r) => ({
     id: r.id,
     title: r.title,
@@ -584,8 +677,7 @@ export function getStore(): StoreData {
     createdAt: r.created_at,
   }));
 
-  const postsStmt = db.prepare('SELECT * FROM community_posts ORDER BY created_at DESC');
-  const postsRows = postsStmt.all() as any[];
+  const postsRows = batch[6].results as any[];
   const communityPosts: any[] = postsRows.map((r) => ({
     id: r.id,
     userId: r.user_id,
@@ -602,8 +694,7 @@ export function getStore(): StoreData {
     createdAt: r.created_at,
   }));
 
-  const commentsStmt = db.prepare('SELECT * FROM community_comments ORDER BY created_at ASC');
-  const commentsRows = commentsStmt.all() as any[];
+  const commentsRows = batch[7].results as any[];
   const communityComments: any[] = commentsRows.map((r) => ({
     id: r.id,
     postId: r.post_id,
@@ -614,8 +705,7 @@ export function getStore(): StoreData {
     createdAt: r.created_at,
   }));
 
-  const auditsStmt = db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 200');
-  const auditsRows = auditsStmt.all() as any[];
+  const auditsRows = batch[8].results as any[];
   const auditLogs: AuditLogRecord[] = auditsRows.map((r) => ({
     id: r.id,
     adminId: r.admin_id,
@@ -627,7 +717,7 @@ export function getStore(): StoreData {
     createdAt: r.created_at,
   }));
 
-  return {
+  const store: StoreData = {
     users,
     invites,
     tours,
@@ -638,136 +728,156 @@ export function getStore(): StoreData {
     communityComments,
     auditLogs,
   };
+  rememberSnapshot(store);
+  return store;
 }
 
-export function saveStore(data: StoreData): void {
-  // Sync in-memory modifications back to SQLite tables transactionally
-  db.exec('BEGIN TRANSACTION;');
-  try {
-    // Users
-    db.exec('DELETE FROM users;');
-    const insertUser = db.prepare(`
-      INSERT INTO users (id, email, password_hash, name, phone, kakao_id, company, grade, invite_id, approved_at, failed_attempts, locked_until, memo, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const u of data.users) {
-      insertUser.run(
-        u.id, u.email, u.passwordHash, u.name, u.phone, u.kakaoId, u.company, u.grade,
-        u.inviteId, u.approvedAt, u.failedAttempts, u.lockedUntil, u.memo, u.createdAt
-      );
-    }
 
-    // Invites
-    db.exec('DELETE FROM invites;');
-    const insertInvite = db.prepare(`
-      INSERT INTO invites (id, code, default_grade, max_uses, used_count, expires_at, memo, is_active, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const i of data.invites) {
-      insertInvite.run(
-        i.id, i.code, i.defaultGrade, i.maxUses, i.usedCount, i.expiresAt, i.memo,
-        i.isActive ? 1 : 0, i.createdAt
-      );
-    }
+// ---------------------------------------------------------------------------
+// saveStore: diff-based persistence.
+// getStore() remembers a per-row fingerprint; saveStore() only writes rows that
+// were added/changed and deletes rows that disappeared (D1 limits queries/request).
+// ---------------------------------------------------------------------------
+interface TableDef {
+  table: string;
+  keys: string[];
+  columns: string[];
+  rows: (s: StoreData) => unknown[];
+  toValues: (r: any) => unknown[];
+}
 
-    // Tours & Tour Prices
-    db.exec('DELETE FROM tours;');
-    db.exec('DELETE FROM tour_prices;');
-    const insertTour = db.prepare(`
-      INSERT INTO tours (id, code, title, subtitle, location, nights, days, holes, group_size, summary, is_visible, is_featured, items_json, options_json, media_json, itinerary_json, courses_json, hotels_json, inclusions_json, exclusions_json, tips_json, special_notes_json, faqs_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const insertPrice = db.prepare(`
-      INSERT INTO tour_prices (tour_id, grade, price_usd_cents, price_basis)
-      VALUES (?, ?, ?, ?)
-    `);
-    for (const t of data.tours) {
-      insertTour.run(
-        t.id, t.code, t.title, t.subtitle, t.location, t.nights, t.days, t.holes, t.groupSize, t.summary,
-        t.isVisible ? 1 : 0, t.isFeatured ? 1 : 0,
-        JSON.stringify(t.items), JSON.stringify(t.options), JSON.stringify(t.media), JSON.stringify(t.itinerary),
-        JSON.stringify(t.courses), JSON.stringify(t.hotels), JSON.stringify(t.inclusions), JSON.stringify(t.exclusions),
-        JSON.stringify(t.tips), JSON.stringify(t.specialNotes), JSON.stringify(t.faqs)
-      );
-    }
-    for (const p of data.tourPrices) {
-      insertPrice.run(p.tourId, p.grade, p.priceUsdCents, p.priceBasis);
-    }
+const j = JSON.stringify;
+const TABLE_DEFS: TableDef[] = [
+  {
+    table: 'users', keys: ['id'],
+    columns: ['id','email','password_hash','name','phone','kakao_id','company','grade','invite_id','approved_at','failed_attempts','locked_until','memo','created_at'],
+    rows: (s) => s.users,
+    toValues: (u) => [u.id,u.email,u.passwordHash,u.name,u.phone,u.kakaoId,u.company,u.grade,u.inviteId,u.approvedAt,u.failedAttempts,u.lockedUntil,u.memo,u.createdAt],
+  },
+  {
+    table: 'invites', keys: ['id'],
+    columns: ['id','code','default_grade','max_uses','used_count','expires_at','memo','is_active','created_at'],
+    rows: (s) => s.invites,
+    toValues: (i) => [i.id,i.code,i.defaultGrade,i.maxUses,i.usedCount,i.expiresAt,i.memo,i.isActive ? 1 : 0,i.createdAt],
+  },
+  {
+    table: 'tours', keys: ['id'],
+    columns: ['id','code','title','subtitle','location','nights','days','holes','group_size','summary','is_visible','is_featured','items_json','options_json','media_json','itinerary_json','courses_json','hotels_json','inclusions_json','exclusions_json','tips_json','special_notes_json','faqs_json'],
+    rows: (s) => s.tours,
+    toValues: (t) => [t.id,t.code,t.title,t.subtitle,t.location,t.nights,t.days,t.holes,t.groupSize,t.summary,t.isVisible ? 1 : 0,t.isFeatured ? 1 : 0,j(t.items),j(t.options),j(t.media),j(t.itinerary),j(t.courses),j(t.hotels),j(t.inclusions),j(t.exclusions),j(t.tips),j(t.specialNotes),j(t.faqs)],
+  },
+  {
+    table: 'tour_prices', keys: ['tour_id','grade'],
+    columns: ['tour_id','grade','price_usd_cents','price_basis'],
+    rows: (s) => s.tourPrices,
+    toValues: (p) => [p.tourId,p.grade,p.priceUsdCents,p.priceBasis],
+  },
+  {
+    table: 'bookings', keys: ['id'],
+    columns: ['id','booking_number','user_id','user_name','user_phone','user_company','user_grade','client_name','tour_id','tour_code','tour_title','start_date','people','hotel_grade','guide_type','single_room_count','airport_pickup','single_cart_rounds','weekend_rounds','third_round_course','request_note','base_price_usd_cents','estimate_usd_cents','final_usd_cents','exchange_rate_krw','status','admin_memo','breakdown_json','created_at','updated_at'],
+    rows: (s) => s.bookings,
+    toValues: (b) => [b.id,b.bookingNumber,b.userId,b.userName,b.userPhone,b.userCompany,b.userGrade,b.clientName,b.tourId,b.tourCode,b.tourTitle,b.startDate,b.people,b.hotelGrade,b.guideType,b.singleRoomCount,b.airportPickup ? 1 : 0,b.singleCartRounds,b.weekendRounds,b.thirdRoundCourse,b.requestNote,b.basePriceUsdCents,b.estimateUsdCents,b.finalUsdCents,b.exchangeRateKrw,b.status,b.adminMemo,j(b.breakdown),b.createdAt,b.updatedAt],
+  },
+  {
+    table: 'notices', keys: ['id'],
+    columns: ['id','title','category','body','is_pinned','created_at'],
+    rows: (s) => s.notices,
+    toValues: (n) => [n.id,n.title,n.category,n.body,n.isPinned ? 1 : 0,n.createdAt],
+  },
+  {
+    table: 'community_posts', keys: ['id'],
+    columns: ['id','user_id','author_name','author_company','author_grade','category','title','body','rating','views_count','likes_count','comments_count','created_at'],
+    rows: (s) => s.communityPosts,
+    toValues: (p) => [p.id,p.userId,p.authorName,p.authorCompany,p.authorGrade,p.category,p.title,p.body,p.rating ?? null,p.viewsCount,p.likesCount,p.commentsCount,p.createdAt],
+  },
+  {
+    table: 'community_comments', keys: ['id'],
+    columns: ['id','post_id','user_id','author_name','author_grade','body','created_at'],
+    rows: (s) => s.communityComments,
+    toValues: (c) => [c.id,c.postId,c.userId,c.authorName,c.authorGrade,c.body,c.createdAt],
+  },
+  {
+    table: 'audit_logs', keys: ['id'],
+    columns: ['id','admin_id','admin_name','action','target','before_val','after_val','created_at'],
+    rows: (s) => s.auditLogs,
+    toValues: (a) => [a.id,a.adminId,a.adminName,a.action,a.target,a.before,a.after,a.createdAt],
+  },
+];
 
-    // Bookings
-    db.exec('DELETE FROM bookings;');
-    const insertBooking = db.prepare(`
-      INSERT INTO bookings (id, booking_number, user_id, user_name, user_phone, user_company, user_grade, client_name, tour_id, tour_code, tour_title, start_date, people, hotel_grade, guide_type, single_room_count, airport_pickup, single_cart_rounds, weekend_rounds, third_round_course, request_note, base_price_usd_cents, estimate_usd_cents, final_usd_cents, exchange_rate_krw, status, admin_memo, breakdown_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const b of data.bookings) {
-      insertBooking.run(
-        b.id, b.bookingNumber, b.userId, b.userName, b.userPhone, b.userCompany, b.userGrade, b.clientName,
-        b.tourId, b.tourCode, b.tourTitle, b.startDate, b.people, b.hotelGrade, b.guideType, b.singleRoomCount,
-        b.airportPickup ? 1 : 0, b.singleCartRounds, b.weekendRounds, b.thirdRoundCourse, b.requestNote,
-        b.basePriceUsdCents, b.estimateUsdCents, b.finalUsdCents, b.exchangeRateKrw, b.status, b.adminMemo,
-        JSON.stringify(b.breakdown), b.createdAt, b.updatedAt
-      );
-    }
+// table -> (primary key string -> fingerprint of row values)
+type Snapshot = Map<string, Map<string, string>>;
+const snapshots = new WeakMap<StoreData, Snapshot>();
 
-    // Notices
-    db.exec('DELETE FROM notices;');
-    const insertNotice = db.prepare(`
-      INSERT INTO notices (id, title, category, body, is_pinned, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    for (const n of data.notices) {
-      insertNotice.run(n.id, n.title, n.category, n.body, n.isPinned ? 1 : 0, n.createdAt);
-    }
+function normalize(values: unknown[]): unknown[] {
+  return values.map((v) => (v === undefined ? null : v));
+}
 
-    // Community Posts
-    db.exec('DELETE FROM community_posts;');
-    const insertPost = db.prepare(`
-      INSERT INTO community_posts (id, user_id, author_name, author_company, author_grade, category, title, body, rating, views_count, likes_count, comments_count, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const p of data.communityPosts) {
-      insertPost.run(
-        p.id, p.userId, p.authorName, p.authorCompany, p.authorGrade, p.category,
-        p.title, p.body, p.rating ?? null, p.viewsCount, p.likesCount, p.commentsCount, p.createdAt
-      );
+function takeSnapshot(store: StoreData): { snapshot: Snapshot; valuesByKey: Map<string, Map<string, unknown[]>> } {
+  const snapshot: Snapshot = new Map();
+  const valuesByKey = new Map<string, Map<string, unknown[]>>();
+  for (const def of TABLE_DEFS) {
+    const fp = new Map<string, string>();
+    const vals = new Map<string, unknown[]>();
+    const keyIdx = def.keys.map((k) => def.columns.indexOf(k));
+    for (const rec of def.rows(store)) {
+      const values = normalize(def.toValues(rec));
+      const key = keyIdx.map((i) => String(values[i])).join('\u0000');
+      fp.set(key, JSON.stringify(values));
+      vals.set(key, values);
     }
-
-    // Community Comments
-    db.exec('DELETE FROM community_comments;');
-    const insertComment = db.prepare(`
-      INSERT INTO community_comments (id, post_id, user_id, author_name, author_grade, body, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const c of data.communityComments) {
-      insertComment.run(c.id, c.postId, c.userId, c.authorName, c.authorGrade, c.body, c.createdAt);
-    }
-
-    // Audit Logs
-    db.exec('DELETE FROM audit_logs;');
-    const insertAudit = db.prepare(`
-      INSERT INTO audit_logs (id, admin_id, admin_name, action, target, before_val, after_val, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const a of data.auditLogs) {
-      insertAudit.run(a.id, a.adminId, a.adminName, a.action, a.target, a.before, a.after, a.createdAt);
-    }
-
-    db.exec('COMMIT;');
-  } catch (err) {
-    db.exec('ROLLBACK;');
-    throw err;
+    snapshot.set(def.table, fp);
+    valuesByKey.set(def.table, vals);
   }
+  return { snapshot, valuesByKey };
 }
 
-export function appendAuditLog(
+function rememberSnapshot(store: StoreData): void {
+  snapshots.set(store, takeSnapshot(store).snapshot);
+}
+
+export async function saveStore(data: StoreData): Promise<void> {
+  const db = await getDb();
+  const previous = snapshots.get(data);
+  const { snapshot, valuesByKey } = takeSnapshot(data);
+  const stmts: D1PreparedStatement[] = [];
+
+  for (const def of TABLE_DEFS) {
+    const before = previous?.get(def.table) ?? new Map<string, string>();
+    const after = snapshot.get(def.table)!;
+    const vals = valuesByKey.get(def.table)!;
+    const placeholders = def.columns.map(() => '?').join(', ');
+    const upsert = `INSERT OR REPLACE INTO ${def.table} (${def.columns.join(', ')}) VALUES (${placeholders})`;
+    const del = `DELETE FROM ${def.table} WHERE ${def.keys.map((k) => `${k} = ?`).join(' AND ')}`;
+
+    for (const [key, fingerprint] of after) {
+      if (before.get(key) !== fingerprint) {
+        stmts.push(db.prepare(upsert).bind(...vals.get(key)!));
+      }
+    }
+    for (const key of before.keys()) {
+      if (!after.has(key)) {
+        stmts.push(db.prepare(del).bind(...key.split('\u0000')));
+      }
+    }
+  }
+
+  // db.batch() runs as one atomic transaction; chunk only when very large.
+  if (stmts.length > 0) {
+    for (let i = 0; i < stmts.length; i += 90) {
+      await db.batch(stmts.slice(i, i + 90));
+    }
+  }
+  snapshots.set(data, snapshot);
+}
+
+export async function appendAuditLog(
   store: StoreData,
   admin: UserRecord,
   action: string,
   target: string,
   before: string,
   after: string
-): void {
+): Promise<void> {
   store.auditLogs.unshift({
     id: `aud-${crypto.randomUUID().slice(0, 8)}`,
     adminId: admin.id,
@@ -781,7 +891,7 @@ export function appendAuditLog(
   if (store.auditLogs.length > 200) {
     store.auditLogs = store.auditLogs.slice(0, 200);
   }
-  saveStore(store);
+  await saveStore(store);
 }
 
 /**

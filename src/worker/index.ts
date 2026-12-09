@@ -1,18 +1,17 @@
-import 'dotenv/config';
 import crypto from 'node:crypto';
-import path from 'node:path';
-import express, { type NextFunction, type Request, type Response } from 'express';
-import { createServer as createViteServer } from 'vite';
 import {
   appendAuditLog,
   buildTourClientView,
   calculateBookingEstimate,
   getStore,
+  getUserById,
   hashPassword,
   saveStore,
+  sessionStore,
+  setDb,
   toSafeUser,
   verifyPassword,
-} from './src/server/db.ts';
+} from '../server/db.ts';
 import type {
   BookingRecord,
   BookingStatus,
@@ -21,19 +20,20 @@ import type {
   CommunityPostRecord,
   UserGrade,
   UserRecord,
-} from './src/server/types.ts';
+} from '../server/types.ts';
 import {
   getCourseWeather,
   VIENTIANE_COURSES,
   WeatherServiceError,
-} from './src/server/weather.ts';
+} from '../server/weather.ts';
+import { createApp, type MiniRequest as Request, type MiniResponse as Response, type NextFunction } from './miniExpress.ts';
 
-interface SessionEntry {
-  userId: string;
-  expiresAt: number;
+export interface Env {
+  DB: D1Database;
+  ASSETS: Fetcher;
+  [key: string]: unknown;
 }
 
-const sessions = new Map<string, SessionEntry>();
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
 
 interface AuthRequest extends Request {
@@ -62,19 +62,18 @@ function extractToken(req: Request): string | null {
   return cookies['gd_session'] || null;
 }
 
-function attachSession(req: AuthRequest, _res: Response, next: NextFunction) {
+async function attachSession(req: AuthRequest, _res: Response, next: NextFunction) {
   const token = extractToken(req);
   if (token) {
-    const entry = sessions.get(token);
+    const entry = await sessionStore.get(token);
     if (entry && entry.expiresAt > Date.now()) {
-      const store = getStore();
-      const user = store.users.find((u) => u.id === entry.userId);
+      const user = await getUserById(entry.userId);
       if (user && user.grade !== 'blocked') {
         req.currentUser = user;
         req.sessionToken = token;
       }
     } else if (entry) {
-      sessions.delete(token);
+      await sessionStore.delete(token);
     }
   }
   next();
@@ -110,14 +109,12 @@ function requireAdmin(req: AuthRequest, res: Response, next: NextFunction) {
   next();
 }
 
-async function startServer() {
-  const app = express();
-  const PORT = 3000;
+const app = createApp();
 
-  app.use(express.json({ limit: '1mb' }));
+{
 
   // Prevent search engine indexing via HTTP response headers as well
-  app.use((_req, res, next) => {
+  app.use((_req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     next();
   });
@@ -125,20 +122,20 @@ async function startServer() {
   app.use('/api', attachSession);
 
   // ---------------- AUTH ROUTES ----------------
-  app.get('/api/auth/me', (req: AuthRequest, res) => {
+  app.get('/api/auth/me', async (req: AuthRequest, res) => {
     if (!req.currentUser) {
       return res.json({ user: null });
     }
     return res.json({ user: toSafeUser(req.currentUser) });
   });
 
-  app.post('/api/auth/login', (req: AuthRequest, res) => {
+  app.post('/api/auth/login', async (req: AuthRequest, res) => {
     const { email, password } = req.body ?? {};
     if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
       return res.status(400).json({ error: '이메일과 비밀번호를 입력해 주세요.' });
     }
 
-    const store = getStore();
+    const store = await getStore();
     const user = store.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
     if (!user) {
       return res.status(401).json({ error: '이메일 또는 비밀번호가 올바르지 않습니다.' });
@@ -155,18 +152,18 @@ async function startServer() {
       });
     }
 
-    const valid = verifyPassword(password, user.passwordHash);
+    const valid = await verifyPassword(password, user.passwordHash);
     if (!valid) {
       user.failedAttempts += 1;
       if (user.failedAttempts >= 5) {
         user.lockedUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
         user.failedAttempts = 0;
-        saveStore(store);
+        await saveStore(store);
         return res.status(429).json({
           error: '로그인 5회 실패로 보안을 위해 10분간 로그인이 잠겼습니다.',
         });
       }
-      saveStore(store);
+      await saveStore(store);
       return res.status(401).json({
         error: `이메일 또는 비밀번호가 올바르지 않습니다. (${user.failedAttempts}/5회 실패)`,
       });
@@ -174,10 +171,10 @@ async function startServer() {
 
     user.failedAttempts = 0;
     user.lockedUntil = null;
-    saveStore(store);
+    await saveStore(store);
 
     const token = crypto.randomBytes(32).toString('hex');
-    sessions.set(token, {
+    await sessionStore.set(token, {
       userId: user.id,
       expiresAt: Date.now() + SESSION_TTL_MS,
     });
@@ -193,20 +190,20 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/logout', (req: AuthRequest, res) => {
+  app.post('/api/auth/logout', async (req: AuthRequest, res) => {
     if (req.sessionToken) {
-      sessions.delete(req.sessionToken);
+      await sessionStore.delete(req.sessionToken);
     }
     res.setHeader('Set-Cookie', 'gd_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax');
     return res.json({ ok: true });
   });
 
-  app.post('/api/auth/validate-invite', (req, res) => {
+  app.post('/api/auth/validate-invite', async (req, res) => {
     const code = typeof req.body?.code === 'string' ? req.body.code.trim().toUpperCase() : '';
     if (!code) {
       return res.status(400).json({ valid: false, error: '초대코드를 입력해 주세요.' });
     }
-    const store = getStore();
+    const store = await getStore();
     const invite = store.invites.find((i) => i.code.toUpperCase() === code);
     if (!invite || !invite.isActive) {
       return res.status(404).json({ valid: false, error: '유효하지 않은 초대코드입니다.' });
@@ -224,7 +221,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/register', (req, res) => {
+  app.post('/api/auth/register', async (req, res) => {
     const { name, phone, email, kakaoId, company, inviteCode, password } = req.body ?? {};
     if (!name?.trim() || !phone?.trim() || !email?.trim() || !inviteCode?.trim() || !password) {
       return res.status(400).json({ error: '필수 항목을 모두 입력해 주세요.' });
@@ -233,7 +230,7 @@ async function startServer() {
       return res.status(400).json({ error: '비밀번호는 6자 이상으로 설정해 주세요.' });
     }
 
-    const store = getStore();
+    const store = await getStore();
     const cleanEmail = String(email).trim().toLowerCase();
     const cleanPhone = String(phone).trim().replace(/\s+/g, '');
     const cleanCode = String(inviteCode).trim().toUpperCase();
@@ -261,7 +258,7 @@ async function startServer() {
     const newUser: UserRecord = {
       id: `usr-${crypto.randomUUID().slice(0, 8)}`,
       email: cleanEmail,
-      passwordHash: hashPassword(String(password)),
+      passwordHash: await hashPassword(String(password)),
       name: String(name).trim(),
       phone: cleanPhone,
       kakaoId: String(kakaoId || '').trim(),
@@ -277,10 +274,10 @@ async function startServer() {
 
     invite.usedCount += 1;
     store.users.unshift(newUser);
-    saveStore(store);
+    await saveStore(store);
 
     const token = crypto.randomBytes(32).toString('hex');
-    sessions.set(token, {
+    await sessionStore.set(token, {
       userId: newUser.id,
       expiresAt: Date.now() + SESSION_TTL_MS,
     });
@@ -296,7 +293,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/auth/forgot-password', (req, res) => {
+  app.post('/api/auth/forgot-password', async (req, res) => {
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     if (!email) {
       return res.status(400).json({ error: '이메일 주소를 입력해 주세요.' });
@@ -308,8 +305,8 @@ async function startServer() {
   });
 
   // ---------------- PROFILE ----------------
-  app.patch('/api/profile', requireAuth, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.patch('/api/profile', requireAuth, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const user = store.users.find((u) => u.id === req.currentUser!.id);
     if (!user) return res.status(404).json({ error: '사용자를 찾을 수 없습니다.' });
 
@@ -319,22 +316,22 @@ async function startServer() {
     if (typeof company === 'string' && company.trim()) user.company = company.trim();
 
     if (newPassword) {
-      if (!currentPassword || !verifyPassword(String(currentPassword), user.passwordHash)) {
+      if (!currentPassword || !await verifyPassword(String(currentPassword), user.passwordHash)) {
         return res.status(400).json({ error: '현재 비밀번호가 일치하지 않습니다.' });
       }
       if (String(newPassword).length < 6) {
         return res.status(400).json({ error: '새 비밀번호는 6자 이상이어야 합니다.' });
       }
-      user.passwordHash = hashPassword(String(newPassword));
+      user.passwordHash = await hashPassword(String(newPassword));
     }
 
-    saveStore(store);
+    await saveStore(store);
     return res.json({ user: toSafeUser(user) });
   });
 
   // ---------------- MEMBER TOURS (STRICT SERVER PRICE FILTERING) ----------------
-  app.get('/api/tours', requireApprovedMember, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.get('/api/tours', requireApprovedMember, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const grade = req.currentUser!.grade;
     const tours = store.tours
       .map((t) => buildTourClientView(t, store, grade))
@@ -342,8 +339,8 @@ async function startServer() {
     return res.json({ tours });
   });
 
-  app.get('/api/tours/:id', requireApprovedMember, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.get('/api/tours/:id', requireApprovedMember, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const tour = store.tours.find((t) => t.id === req.params.id || t.code === req.params.id);
     if (!tour) {
       return res.status(404).json({ error: '상품을 찾을 수 없습니다.' });
@@ -356,8 +353,8 @@ async function startServer() {
   });
 
   // ---------------- BOOKINGS ----------------
-  app.get('/api/bookings', requireApprovedMember, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.get('/api/bookings', requireApprovedMember, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const user = req.currentUser!;
     const bookings =
       user.grade === 'admin'
@@ -366,7 +363,7 @@ async function startServer() {
     return res.json({ bookings });
   });
 
-  app.post('/api/bookings', requireApprovedMember, (req: AuthRequest, res) => {
+  app.post('/api/bookings', requireApprovedMember, async (req: AuthRequest, res) => {
     const user = req.currentUser!;
     const {
       tourId,
@@ -383,7 +380,7 @@ async function startServer() {
       requestNote,
     } = req.body ?? {};
 
-    const store = getStore();
+    const store = await getStore();
     const tour = store.tours.find((t) => t.id === tourId || t.code === tourId);
     if (!tour || !tour.isVisible) {
       return res.status(404).json({ error: '예약 가능한 상품을 찾을 수 없습니다.' });
@@ -451,13 +448,13 @@ async function startServer() {
     };
 
     store.bookings.unshift(newBooking);
-    saveStore(store);
+    await saveStore(store);
 
     return res.status(201).json({ booking: newBooking });
   });
 
-  app.patch('/api/bookings/:id/cancel', requireApprovedMember, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.patch('/api/bookings/:id/cancel', requireApprovedMember, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const booking = store.bookings.find((b) => b.id === req.params.id);
     if (!booking) {
       return res.status(404).json({ error: '예약 내역을 찾을 수 없습니다.' });
@@ -470,13 +467,13 @@ async function startServer() {
     }
     booking.status = 'cancelled';
     booking.updatedAt = new Date().toISOString();
-    saveStore(store);
+    await saveStore(store);
     return res.json({ booking });
   });
 
   // ---------------- NOTICES ----------------
-  app.get('/api/notices', requireApprovedMember, (_req, res) => {
-    const store = getStore();
+  app.get('/api/notices', requireApprovedMember, async (_req, res) => {
+    const store = await getStore();
     const sorted = [...store.notices].sort((a, b) => {
       if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
       return b.createdAt.localeCompare(a.createdAt);
@@ -511,8 +508,8 @@ async function startServer() {
   });
 
   // ---------------- COMMUNITY BOARD ----------------
-  app.get('/api/community/posts', requireApprovedMember, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.get('/api/community/posts', requireApprovedMember, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const category = typeof req.query.category === 'string' ? req.query.category.trim() : '';
     let posts = store.communityPosts;
     if (category && category !== '전체') {
@@ -521,20 +518,20 @@ async function startServer() {
     return res.json({ posts });
   });
 
-  app.get('/api/community/posts/:id', requireApprovedMember, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.get('/api/community/posts/:id', requireApprovedMember, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const post = store.communityPosts.find((p) => p.id === req.params.id);
     if (!post) {
       return res.status(404).json({ error: '게시글을 찾을 수 없습니다.' });
     }
     post.viewsCount += 1;
-    saveStore(store);
+    await saveStore(store);
 
     const comments = store.communityComments.filter((c) => c.postId === post.id);
     return res.json({ post, comments });
   });
 
-  app.post('/api/community/posts', requireApprovedMember, (req: AuthRequest, res) => {
+  app.post('/api/community/posts', requireApprovedMember, async (req: AuthRequest, res) => {
     const user = req.currentUser!;
     const { category, title, body, rating } = req.body ?? {};
     const validCategories = ['후기', '동행모집', '질문팁', '자유'];
@@ -549,7 +546,7 @@ async function startServer() {
       return res.status(400).json({ error: '내용을 입력해 주세요.' });
     }
 
-    const store = getStore();
+    const store = await getStore();
     const newPost: CommunityPostRecord = {
       id: `pst-${crypto.randomUUID().slice(0, 8)}`,
       userId: user.id,
@@ -567,29 +564,29 @@ async function startServer() {
     };
 
     store.communityPosts.unshift(newPost);
-    saveStore(store);
+    await saveStore(store);
     return res.status(201).json({ post: newPost });
   });
 
-  app.post('/api/community/posts/:id/like', requireApprovedMember, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.post('/api/community/posts/:id/like', requireApprovedMember, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const post = store.communityPosts.find((p) => p.id === req.params.id);
     if (!post) {
       return res.status(404).json({ error: '게시글을 찾을 수 없습니다.' });
     }
     post.likesCount += 1;
-    saveStore(store);
+    await saveStore(store);
     return res.json({ post });
   });
 
-  app.post('/api/community/posts/:id/comments', requireApprovedMember, (req: AuthRequest, res) => {
+  app.post('/api/community/posts/:id/comments', requireApprovedMember, async (req: AuthRequest, res) => {
     const user = req.currentUser!;
     const { body } = req.body ?? {};
     if (!body || typeof body !== 'string' || !body.trim()) {
       return res.status(400).json({ error: '댓글 내용을 입력해 주세요.' });
     }
 
-    const store = getStore();
+    const store = await getStore();
     const post = store.communityPosts.find((p) => p.id === req.params.id);
     if (!post) {
       return res.status(404).json({ error: '게시글을 찾을 수 없습니다.' });
@@ -607,13 +604,13 @@ async function startServer() {
 
     store.communityComments.push(newComment);
     post.commentsCount += 1;
-    saveStore(store);
+    await saveStore(store);
     return res.status(201).json({ comment: newComment, post });
   });
 
-  app.delete('/api/community/posts/:id', requireApprovedMember, (req: AuthRequest, res) => {
+  app.delete('/api/community/posts/:id', requireApprovedMember, async (req: AuthRequest, res) => {
     const user = req.currentUser!;
-    const store = getStore();
+    const store = await getStore();
     const idx = store.communityPosts.findIndex((p) => p.id === req.params.id);
     if (idx === -1) {
       return res.status(404).json({ error: '게시글을 찾을 수 없습니다.' });
@@ -625,13 +622,13 @@ async function startServer() {
 
     store.communityPosts.splice(idx, 1);
     store.communityComments = store.communityComments.filter((c) => c.postId !== post.id);
-    saveStore(store);
+    await saveStore(store);
     return res.json({ ok: true });
   });
 
   // ---------------- ADMIN ROUTES ----------------
-  app.get('/api/admin/dashboard', requireAdmin, (_req, res) => {
-    const store = getStore();
+  app.get('/api/admin/dashboard', requireAdmin, async (_req, res) => {
+    const store = await getStore();
     const pendingMembers = store.users.filter((u) => u.grade === 'pending');
     const requestedBookings = store.bookings.filter((b) => b.status === 'requested').length;
     const confirmedBookings = store.bookings.filter((b) => b.status === 'confirmed').length;
@@ -656,13 +653,13 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/members', requireAdmin, (_req, res) => {
-    const store = getStore();
+  app.get('/api/admin/members', requireAdmin, async (_req, res) => {
+    const store = await getStore();
     return res.json({ members: store.users.map(toSafeUser) });
   });
 
-  app.patch('/api/admin/members/:id', requireAdmin, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.patch('/api/admin/members/:id', requireAdmin, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const target = store.users.find((u) => u.id === req.params.id);
     if (!target) return res.status(404).json({ error: '회원을 찾을 수 없습니다.' });
 
@@ -683,7 +680,7 @@ async function startServer() {
       target.memo = memo;
     }
 
-    appendAuditLog(
+    await appendAuditLog(
       store,
       req.currentUser!,
       '회원 등급/정보 변경',
@@ -691,19 +688,19 @@ async function startServer() {
       beforeSummary,
       `등급:${target.grade}`
     );
-    saveStore(store);
+    await saveStore(store);
 
     return res.json({ member: toSafeUser(target) });
   });
 
-  app.get('/api/admin/invites', requireAdmin, (_req, res) => {
-    const store = getStore();
+  app.get('/api/admin/invites', requireAdmin, async (_req, res) => {
+    const store = await getStore();
     return res.json({ invites: store.invites });
   });
 
-  app.post('/api/admin/invites', requireAdmin, (req: AuthRequest, res) => {
+  app.post('/api/admin/invites', requireAdmin, async (req: AuthRequest, res) => {
     const { code, defaultGrade, maxUses, expiresAt, memo } = req.body ?? {};
-    const store = getStore();
+    const store = await getStore();
     const cleanCode =
       typeof code === 'string' && code.trim()
         ? code.trim().toUpperCase()
@@ -726,7 +723,7 @@ async function startServer() {
     };
 
     store.invites.unshift(newInvite);
-    appendAuditLog(
+    await appendAuditLog(
       store,
       req.currentUser!,
       '초대코드 발급',
@@ -734,12 +731,12 @@ async function startServer() {
       '-',
       `${newInvite.defaultGrade} / 최대 ${newInvite.maxUses}회`
     );
-    saveStore(store);
+    await saveStore(store);
     return res.status(201).json({ invite: newInvite });
   });
 
-  app.patch('/api/admin/invites/:id', requireAdmin, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.patch('/api/admin/invites/:id', requireAdmin, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const invite = store.invites.find((i) => i.id === req.params.id);
     if (!invite) return res.status(404).json({ error: '초대코드를 찾을 수 없습니다.' });
 
@@ -747,7 +744,7 @@ async function startServer() {
     if (typeof req.body?.isActive === 'boolean') {
       invite.isActive = req.body.isActive;
     }
-    appendAuditLog(
+    await appendAuditLog(
       store,
       req.currentUser!,
       '초대코드 상태 변경',
@@ -755,18 +752,18 @@ async function startServer() {
       before,
       invite.isActive ? '활성' : '비활성'
     );
-    saveStore(store);
+    await saveStore(store);
     return res.json({ invite });
   });
 
-  app.get('/api/admin/tours', requireAdmin, (_req, res) => {
-    const store = getStore();
+  app.get('/api/admin/tours', requireAdmin, async (_req, res) => {
+    const store = await getStore();
     const tours = store.tours.map((t) => buildTourClientView(t, store, 'admin')).filter(Boolean);
     return res.json({ tours });
   });
 
-  app.patch('/api/admin/tours/:id', requireAdmin, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.patch('/api/admin/tours/:id', requireAdmin, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const tour = store.tours.find((t) => t.id === req.params.id);
     if (!tour) return res.status(404).json({ error: '상품을 찾을 수 없습니다.' });
 
@@ -823,7 +820,7 @@ async function startServer() {
     const nextMember = store.tourPrices.find((p) => p.tourId === tour.id && p.grade === 'member')?.priceUsdCents;
     const nextPartner = store.tourPrices.find((p) => p.tourId === tour.id && p.grade === 'partner')?.priceUsdCents;
 
-    appendAuditLog(
+    await appendAuditLog(
       store,
       req.currentUser!,
       '상품 및 단가 수정',
@@ -831,18 +828,18 @@ async function startServer() {
       `일반:$${((prevMember || 0) / 100).toFixed(0)} / 파트너:$${((prevPartner || 0) / 100).toFixed(0)}`,
       `일반:$${((nextMember || 0) / 100).toFixed(0)} / 파트너:$${((nextPartner || 0) / 100).toFixed(0)}`
     );
-    saveStore(store);
+    await saveStore(store);
 
     return res.json({ tour: buildTourClientView(tour, store, 'admin') });
   });
 
-  app.get('/api/admin/bookings', requireAdmin, (_req, res) => {
-    const store = getStore();
+  app.get('/api/admin/bookings', requireAdmin, async (_req, res) => {
+    const store = await getStore();
     return res.json({ bookings: store.bookings });
   });
 
-  app.patch('/api/admin/bookings/:id', requireAdmin, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.patch('/api/admin/bookings/:id', requireAdmin, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const booking = store.bookings.find((b) => b.id === req.params.id);
     if (!booking) return res.status(404).json({ error: '예약을 찾을 수 없습니다.' });
 
@@ -865,7 +862,7 @@ async function startServer() {
     booking.updatedAt = new Date().toISOString();
 
     const after = `${booking.status} / 확정:$${booking.finalUsdCents ? (booking.finalUsdCents / 100).toFixed(0) : '미정'}`;
-    appendAuditLog(
+    await appendAuditLog(
       store,
       req.currentUser!,
       '예약 상태/확정금 변경',
@@ -873,17 +870,17 @@ async function startServer() {
       before,
       after
     );
-    saveStore(store);
+    await saveStore(store);
 
     return res.json({ booking });
   });
 
-  app.post('/api/admin/notices', requireAdmin, (req: AuthRequest, res) => {
+  app.post('/api/admin/notices', requireAdmin, async (req: AuthRequest, res) => {
     const { title, category, body, isPinned } = req.body ?? {};
     if (!title?.trim() || !body?.trim()) {
       return res.status(400).json({ error: '제목과 내용을 입력해 주세요.' });
     }
-    const store = getStore();
+    const store = await getStore();
     const notice = {
       id: `ntc-${crypto.randomUUID().slice(0, 8)}`,
       title: String(title).trim(),
@@ -893,56 +890,55 @@ async function startServer() {
       createdAt: new Date().toISOString(),
     };
     store.notices.unshift(notice);
-    appendAuditLog(store, req.currentUser!, '공지 등록', notice.title, '-', notice.category);
-    saveStore(store);
+    await appendAuditLog(store, req.currentUser!, '공지 등록', notice.title, '-', notice.category);
+    await saveStore(store);
     return res.status(201).json({ notice });
   });
 
-  app.patch('/api/admin/notices/:id', requireAdmin, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.patch('/api/admin/notices/:id', requireAdmin, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const notice = store.notices.find((n) => n.id === req.params.id);
     if (!notice) return res.status(404).json({ error: '공지를 찾을 수 없습니다.' });
 
     if (typeof req.body?.isPinned === 'boolean') notice.isPinned = req.body.isPinned;
     if (typeof req.body?.title === 'string' && req.body.title.trim()) notice.title = req.body.title.trim();
     if (typeof req.body?.body === 'string' && req.body.body.trim()) notice.body = req.body.body.trim();
-    saveStore(store);
+    await saveStore(store);
     return res.json({ notice });
   });
 
-  app.delete('/api/admin/notices/:id', requireAdmin, (req: AuthRequest, res) => {
-    const store = getStore();
+  app.delete('/api/admin/notices/:id', requireAdmin, async (req: AuthRequest, res) => {
+    const store = await getStore();
     const idx = store.notices.findIndex((n) => n.id === req.params.id);
     if (idx === -1) return res.status(404).json({ error: '공지를 찾을 수 없습니다.' });
     const [removed] = store.notices.splice(idx, 1);
-    appendAuditLog(store, req.currentUser!, '공지 삭제', removed.title, removed.category, '삭제됨');
-    saveStore(store);
+    await appendAuditLog(store, req.currentUser!, '공지 삭제', removed.title, removed.category, '삭제됨');
+    await saveStore(store);
     return res.json({ ok: true });
   });
 
-  app.get('/api/admin/audit-logs', requireAdmin, (_req, res) => {
-    const store = getStore();
+  app.get('/api/admin/audit-logs', requireAdmin, async (_req, res) => {
+    const store = await getStore();
     return res.json({ logs: store.auditLogs });
   });
 
-  // ---------------- VITE OR STATIC SERVING ----------------
-  if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
-
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Green Discovery Closed Mall running on http://0.0.0.0:${PORT}`);
-  });
 }
 
-startServer();
+export default {
+  async fetch(request: Request & globalThis.Request, env: Env): Promise<globalThis.Response> {
+    const url = new URL(request.url);
+    // Static assets / SPA fallback are served by the ASSETS binding.
+    if (!url.pathname.startsWith('/api/')) {
+      return env.ASSETS.fetch(request as unknown as globalThis.Request);
+    }
+    setDb(env.DB);
+    // Expose secrets/vars (e.g. GOOGLE_MAPS_API_KEY) to code that reads process.env.
+    const proc = (globalThis as any).process;
+    if (proc?.env) {
+      for (const [k, v] of Object.entries(env)) {
+        if (typeof v === 'string') proc.env[k] = v;
+      }
+    }
+    return app.handle(request as unknown as globalThis.Request);
+  },
+};
