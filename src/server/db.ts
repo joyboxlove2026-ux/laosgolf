@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type {
   AuditLogRecord,
   BookingRecord,
@@ -15,7 +16,132 @@ import type {
 } from './types.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
-const STORE_PATH = path.join(DATA_DIR, 'store.json');
+const DB_PATH = path.join(DATA_DIR, 'database.sqlite');
+
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+const db = new DatabaseSync(DB_PATH);
+
+// Initialize SQLite schema
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    kakao_id TEXT,
+    company TEXT,
+    grade TEXT NOT NULL,
+    invite_id TEXT,
+    approved_at TEXT,
+    failed_attempts INTEGER DEFAULT 0,
+    locked_until TEXT,
+    memo TEXT,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS invites (
+    id TEXT PRIMARY KEY,
+    code TEXT UNIQUE NOT NULL,
+    default_grade TEXT NOT NULL,
+    max_uses INTEGER NOT NULL,
+    used_count INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    memo TEXT,
+    is_active INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS tours (
+    id TEXT PRIMARY KEY,
+    code TEXT UNIQUE NOT NULL,
+    title TEXT NOT NULL,
+    subtitle TEXT,
+    location TEXT NOT NULL,
+    nights INTEGER NOT NULL,
+    days INTEGER NOT NULL,
+    holes INTEGER NOT NULL,
+    group_size INTEGER NOT NULL,
+    summary TEXT,
+    is_visible INTEGER NOT NULL,
+    is_featured INTEGER NOT NULL,
+    items_json TEXT NOT NULL,
+    options_json TEXT NOT NULL,
+    media_json TEXT NOT NULL,
+    itinerary_json TEXT NOT NULL,
+    courses_json TEXT NOT NULL,
+    hotels_json TEXT NOT NULL,
+    inclusions_json TEXT NOT NULL,
+    exclusions_json TEXT NOT NULL,
+    tips_json TEXT NOT NULL,
+    special_notes_json TEXT NOT NULL,
+    faqs_json TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS tour_prices (
+    tour_id TEXT NOT NULL,
+    grade TEXT NOT NULL,
+    price_usd_cents INTEGER NOT NULL,
+    price_basis TEXT NOT NULL,
+    PRIMARY KEY (tour_id, grade)
+  );
+
+  CREATE TABLE IF NOT EXISTS bookings (
+    id TEXT PRIMARY KEY,
+    booking_number TEXT UNIQUE NOT NULL,
+    user_id TEXT NOT NULL,
+    user_name TEXT NOT NULL,
+    user_phone TEXT NOT NULL,
+    user_company TEXT,
+    user_grade TEXT NOT NULL,
+    client_name TEXT NOT NULL,
+    tour_id TEXT NOT NULL,
+    tour_code TEXT NOT NULL,
+    tour_title TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    people INTEGER NOT NULL,
+    hotel_grade TEXT NOT NULL,
+    guide_type TEXT NOT NULL,
+    single_room_count INTEGER NOT NULL,
+    airport_pickup INTEGER NOT NULL,
+    single_cart_rounds INTEGER NOT NULL,
+    weekend_rounds INTEGER NOT NULL,
+    third_round_course TEXT,
+    request_note TEXT,
+    base_price_usd_cents INTEGER NOT NULL,
+    estimate_usd_cents INTEGER NOT NULL,
+    final_usd_cents INTEGER,
+    exchange_rate_krw INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    admin_memo TEXT,
+    breakdown_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS notices (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL,
+    body TEXT NOT NULL,
+    is_pinned INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    admin_id TEXT NOT NULL,
+    admin_name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    before_val TEXT,
+    after_val TEXT,
+    created_at TEXT NOT NULL
+  );
+`);
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -47,102 +173,40 @@ export function toSafeUser(user: UserRecord): SafeUser {
   };
 }
 
-function createInitialStore(): StoreData {
+function seedDatabaseIfEmpty() {
+  const userCountStmt = db.prepare('SELECT COUNT(*) as cnt FROM users');
+  const row = userCountStmt.get() as { cnt: number };
+  if (row.cnt > 0) return;
+
   const now = new Date().toISOString();
 
-  const invites: InviteRecord[] = [
-    {
-      id: 'inv-1',
-      code: 'GD-VIP-2026',
-      defaultGrade: 'member',
-      maxUses: 30,
-      usedCount: 2,
-      expiresAt: '2027-12-31',
-      memo: '국내 VIP 동호회 및 개인 골퍼 전용 초대코드',
-      isActive: true,
-      createdAt: '2026-11-01T09:00:00.000Z',
-    },
-    {
-      id: 'inv-2',
-      code: 'PARTNER-KR01',
-      defaultGrade: 'partner',
-      maxUses: 15,
-      usedCount: 1,
-      expiresAt: '2027-06-30',
-      memo: '협력 여행사·랜드사 에이전트 B2B 코드',
-      isActive: true,
-      createdAt: '2026-11-05T09:00:00.000Z',
-    },
-  ];
+  // Seed invites
+  const insertInvite = db.prepare(`
+    INSERT INTO invites (id, code, default_grade, max_uses, used_count, expires_at, memo, is_active, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
 
-  const users: UserRecord[] = [
-    {
-      id: 'usr-admin',
-      email: 'admin@greendiscovery.kr',
-      passwordHash: hashPassword('admin1234!'),
-      name: '이정훈',
-      phone: '010-2840-9100',
-      kakaoId: 'intragroup_admin',
-      company: '인트라 그룹 · 그린 디스커버리',
-      grade: 'admin',
-      inviteId: null,
-      approvedAt: '2026-10-01T00:00:00.000Z',
-      failedAttempts: 0,
-      lockedUntil: null,
-      memo: '총괄 운영 관리자 (라오스 현지 직영)',
-      createdAt: '2026-10-01T00:00:00.000Z',
-    },
-    {
-      id: 'usr-member',
-      email: 'member@greendiscovery.kr',
-      passwordHash: hashPassword('golf1234!'),
-      name: '김민수',
-      phone: '010-4512-3388',
-      kakaoId: 'minsoo_golf',
-      company: '강남 이글스 동호회',
-      grade: 'member',
-      inviteId: 'inv-1',
-      approvedAt: '2026-11-10T10:20:00.000Z',
-      failedAttempts: 0,
-      lockedUntil: null,
-      memo: '연 2회 라오스 라운딩 단골 회원',
-      createdAt: '2026-11-10T09:00:00.000Z',
-    },
-    {
-      id: 'usr-partner',
-      email: 'partner@greendiscovery.kr',
-      passwordHash: hashPassword('golf1234!'),
-      name: '박지연',
-      phone: '010-7789-4210',
-      kakaoId: 'seoultour_jy',
-      company: '서울투어 파트너스',
-      grade: 'partner',
-      inviteId: 'inv-2',
-      approvedAt: '2026-11-12T14:00:00.000Z',
-      failedAttempts: 0,
-      lockedUntil: null,
-      memo: 'B2B VIP 골프 전담 에이전시',
-      createdAt: '2026-11-12T11:30:00.000Z',
-    },
-    {
-      id: 'usr-pending',
-      email: 'pending@greendiscovery.kr',
-      passwordHash: hashPassword('golf1234!'),
-      name: '최준호',
-      phone: '010-9123-5540',
-      kakaoId: 'junho_choi',
-      company: '분당 싱글즈',
-      grade: 'pending',
-      inviteId: 'inv-1',
-      approvedAt: null,
-      failedAttempts: 0,
-      lockedUntil: null,
-      memo: '신규 가입 신청 — 관리자 승인 대기 중',
-      createdAt: '2026-12-07T08:15:00.000Z',
-    },
-  ];
+  insertInvite.run('inv-1', 'GD-VIP-2026', 'member', 30, 2, '2027-12-31', '국내 VIP 동호회 및 개인 골퍼 전용 초대코드', 1, '2026-11-01T09:00:00.000Z');
+  insertInvite.run('inv-2', 'PARTNER-KR01', 'partner', 15, 1, '2027-06-30', '협력 여행사·랜드사 에이전트 B2B 코드', 1, '2026-11-05T09:00:00.000Z');
 
-  const tours: TourRecord[] = [
+  // Seed users
+  const insertUser = db.prepare(`
+    INSERT INTO users (id, email, password_hash, name, phone, kakao_id, company, grade, invite_id, approved_at, failed_attempts, locked_until, memo, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  insertUser.run('usr-admin', 'admin@greendiscovery.kr', hashPassword('admin1234!'), '이정훈', '010-2840-9100', 'intragroup_admin', '인트라 그룹 · 그린 디스커버리', 'admin', null, '2026-10-01T00:00:00.000Z', 0, null, '총괄 운영 관리자 (라오스 현지 직영)', '2026-10-01T00:00:00.000Z');
+  insertUser.run('usr-member', 'member@greendiscovery.kr', hashPassword('golf1234!'), '김민수', '010-4512-3388', 'minsoo_golf', '강남 이글스 동호회', 'member', 'inv-1', '2026-11-10T10:20:00.000Z', 0, null, '연 2회 라오스 라운딩 단골 회원', '2026-11-10T09:00:00.000Z');
+  insertUser.run('usr-partner', 'partner@greendiscovery.kr', hashPassword('golf1234!'), '박지연', '010-7789-4210', 'seoultour_jy', '서울투어 파트너스', 'partner', 'inv-2', '2026-11-12T14:00:00.000Z', 0, null, 'B2B VIP 골프 전담 에이전시', '2026-11-12T11:30:00.000Z');
+  insertUser.run('usr-pending', 'pending@greendiscovery.kr', hashPassword('golf1234!'), '최준호', '010-9123-5540', 'junho_choi', '분당 싱글즈', 'pending', 'inv-1', null, 0, null, '신규 가입 신청 — 관리자 승인 대기 중', '2026-12-07T08:15:00.000Z');
+
+  // Seed tours
+  const insertTour = db.prepare(`
+    INSERT INTO tours (id, code, title, subtitle, location, nights, days, holes, group_size, summary, is_visible, is_featured, items_json, options_json, media_json, itinerary_json, courses_json, hotels_json, inclusions_json, exclusions_json, tips_json, special_notes_json, faqs_json)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const toursData: TourRecord[] = [
     {
       id: 'tour-ttl-3n01v',
       code: 'TTL-3N01V',
@@ -158,283 +222,46 @@ function createInitialStore(): StoreData {
       isVisible: true,
       isFeatured: true,
       items: [
-        {
-          id: 'item-1',
-          sort: 1,
-          category: 'hotel',
-          name: '4성급 또는 4.5성급 트윈 (선택)',
-          days: '3박',
-          units: '2실',
-          note: '2인 1실 기준 · 조식 포함',
-        },
-        {
-          id: 'item-2',
-          sort: 2,
-          category: 'golf',
-          name: 'Lake View Golf Club 18H (1라운드)',
-          days: '1일',
-          units: '4명',
-          note: '그린피 · 캐디피 · 2인 1카트 포함',
-        },
-        {
-          id: 'item-3',
-          sort: 3,
-          category: 'golf',
-          name: 'Long Vien Golf Club 18H (2라운드)',
-          days: '1일',
-          units: '4명',
-          note: '그린피 · 캐디피 · 2인 1카트 포함',
-        },
-        {
-          id: 'item-4',
-          sort: 4,
-          category: 'golf',
-          name: 'Long Vien 또는 Lake View 18H (3라운드)',
-          days: '1일',
-          units: '4명',
-          note: '사전 선택 가능 (동일 조건)',
-        },
-        {
-          id: 'item-5',
-          sort: 5,
-          category: 'guide',
-          name: '라오 현지 전담 가이드',
-          days: '4일',
-          units: '1명',
-          note: '한국인·한국어 가능 가이드 옵션 선택 가능',
-        },
-        {
-          id: 'item-6',
-          sort: 6,
-          category: 'car',
-          name: '전용 미니밴 (기사·유류 포함)',
-          days: '3일',
-          units: '1대',
-          note: '호텔 ↔ 골프장 ↔ 시내 식당 이동',
-        },
-        {
-          id: 'item-7',
-          sort: 7,
-          category: 'massage',
-          name: '라오스 전통안마 (1.5시간)',
-          days: '1회',
-          units: '4명',
-          note: '라운딩 후 피로 회복 프로그램',
-        },
+        { id: 'item-1', sort: 1, category: 'hotel', name: '4성급 또는 4.5성급 트윈 (선택)', days: '3박', units: '2실', note: '2인 1실 · 조식 포함' },
+        { id: 'item-2', sort: 2, category: 'golf', name: 'Lake View Golf Club 18H (1라운드)', days: '1일', units: '4명', note: '그린피 · 캐디피 · 2인 1카트 포함' },
+        { id: 'item-3', sort: 3, category: 'golf', name: 'Long Vien Golf Club 18H (2라운드)', days: '1일', units: '4명', note: '그린피 · 캐디피 · 2인 1카트 포함' },
+        { id: 'item-4', sort: 4, category: 'golf', name: 'Long Vien 또는 Lake View 18H (3라운드)', days: '1일', units: '4명', note: '사전 선택 가능 (동일 조건)' },
+        { id: 'item-5', sort: 5, category: 'guide', name: '라오 현지 전담 가이드', days: '4일', units: '1명', note: '한국인·한국어 가능 가이드 옵션 선택 가능' },
+        { id: 'item-6', sort: 6, category: 'car', name: '전용 미니밴 (기사·유류 포함)', days: '3일', units: '1대', note: '호텔 ↔ 골프장 ↔ 시내 식당 이동' },
+        { id: 'item-7', sort: 7, category: 'massage', name: '라오스 전통안마 (1.5시간)', days: '1회', units: '4명', note: '라운딩 후 피로 회복 프로그램' },
       ],
       options: [
-        {
-          id: 'opt-hotel-45',
-          code: 'HOTEL_45_UPGRADE',
-          name: '4.5성 호텔 업그레이드',
-          description: '3박 2실(4인 1조) 기준 프리미엄 부티크·리조트 객실 배정',
-          priceUsdCents: 12000,
-          unit: 'per_group',
-          unitLabel: '3박 2실 총액',
-          isAuto: true,
-        },
-        {
-          id: 'opt-single-room',
-          code: 'SINGLE_ROOM',
-          name: '1인 1실 싱글룸',
-          description: '1박당 $20 (3박 총 $60 / 1인 기준)',
-          priceUsdCents: 2000,
-          unit: 'per_night_per_person',
-          unitLabel: '1박 / 1인',
-          isAuto: true,
-        },
-        {
-          id: 'opt-weekend',
-          code: 'WEEKEND_TEEOFF',
-          name: '주말·공휴일 티오프 할증',
-          description: '토·일·현지 공휴일 티오프 시 라운드당 $15 적용 (골프장별 $10~$15)',
-          priceUsdCents: 1500,
-          unit: 'per_round',
-          unitLabel: '1인 / 라운드',
-          isAuto: true,
-        },
-        {
-          id: 'opt-korean-guide',
-          code: 'KOREAN_GUIDE',
-          name: '한국인·한국어 능통 가이드 업그레이드',
-          description: '현지 라오 가이드 대신 한국어 전담 케어 배정 (4일 전체)',
-          priceUsdCents: 16000,
-          unit: 'per_group',
-          unitLabel: '4일 / 1팀',
-          isAuto: true,
-        },
-        {
-          id: 'opt-airport',
-          code: 'AIRPORT_PICKUP',
-          name: '공항 왕복 송영',
-          description: '1인 $25 (도착 후 현지 스태프 직접 지불 가능, 예상 견적 반영)',
-          priceUsdCents: 2500,
-          unit: 'per_person',
-          unitLabel: '1인 왕복',
-          isAuto: true,
-        },
-        {
-          id: 'opt-single-cart',
-          code: 'SINGLE_CART',
-          name: '싱글카트 (1인 1카트)',
-          description: '레이크뷰 $25 / 롱비엔 $15 (메콩·부영 등 $10~$15)',
-          priceUsdCents: 2000,
-          unit: 'per_round',
-          unitLabel: '1대 / 라운드',
-          isAuto: false,
-        },
+        { id: 'opt-hotel-45', code: 'HOTEL_45_UPGRADE', name: '4.5성 호텔 업그레이드', description: '3박 2실(4인 1조) 기준 프리미엄 부티크·리조트 객실 배정', priceUsdCents: 12000, unit: 'per_group', unitLabel: '3박 2실 총액', isAuto: true },
+        { id: 'opt-single-room', code: 'SINGLE_ROOM', name: '1인 1실 싱글룸', description: '1박당 $20 (3박 총 $60 / 1인 기준)', priceUsdCents: 2000, unit: 'per_night_per_person', unitLabel: '1박 / 1인', isAuto: true },
+        { id: 'opt-weekend', code: 'WEEKEND_TEEOFF', name: '주말·공휴일 티오프 할증', description: '토·일·현지 공휴일 티오프 시 라운드당 $15 적용 (골프장별 $10~$15)', priceUsdCents: 1500, unit: 'per_round', unitLabel: '1인 / 라운드', isAuto: true },
+        { id: 'opt-korean-guide', code: 'KOREAN_GUIDE', name: '한국인·한국어 능통 가이드 업그레이드', description: '현지 라오 가이드 대신 한국어 전담 케어 배정 (4일 전체)', priceUsdCents: 16000, unit: 'per_group', unitLabel: '4일 / 1팀', isAuto: true },
+        { id: 'opt-airport', code: 'AIRPORT_PICKUP', name: '공항 왕복 송영', description: '1인 $25 (도착 후 현지 스태프 직접 지불 가능, 예상 견적 반영)', priceUsdCents: 2500, unit: 'per_person', unitLabel: '1인 왕복', isAuto: true },
+        { id: 'opt-single-cart', code: 'SINGLE_CART', name: '싱글카트 (1인 1카트)', description: '레이크뷰 $25 / 롱비엔 $15 (메콩·부영 등 $10~$15)', priceUsdCents: 2000, unit: 'per_round', unitLabel: '1대 / 라운드', isAuto: false },
       ],
       media: [
-        {
-          id: 'med-1',
-          type: 'hero',
-          url: '/src/assets/images/hero_vientiane_golf_1796726140695.jpg',
-          caption: '비엔티안 챔피언십 코스의 이른 아침 페어웨이 전경',
-          sort: 1,
-        },
-        {
-          id: 'med-2',
-          type: 'golf',
-          url: '/src/assets/images/course_lake_view_1796726139232.jpg',
-          caption: 'Lake View Golf Club — 호수와 어우러진 시그니처 파4 홀',
-          sort: 2,
-        },
-        {
-          id: 'med-3',
-          type: 'golf',
-          url: '/src/assets/images/course_long_vien_1796726138757.jpg',
-          caption: 'Long Vien Golf Club — 넓은 페어웨이와 정교한 벙커 배치',
-          sort: 3,
-        },
-        {
-          id: 'med-4',
-          type: 'hotel',
-          url: '/src/assets/images/resort_pool_terrace_1796760516065.jpg',
-          caption: '4.5성 메콩강변 리조트 풀사이드 테라스 · 조용한 휴식 공간',
-          sort: 4,
-        },
-        {
-          id: 'med-5',
-          type: 'hotel',
-          url: '/src/assets/images/hotel_luxury_twin_1796726141345.jpg',
-          caption: '4.5성급 트윈 객실 — 여유로운 공간과 티크우드 인테리어',
-          sort: 5,
-        },
-        {
-          id: 'med-6',
-          type: 'hotel',
-          url: '/src/assets/images/hotel_4star_boutique_1796760516412.jpg',
-          caption: '시내 4성급 부티크 트윈 객실 — 야시장·맛집 차량 10분 접근성',
-          sort: 6,
-        },
-        {
-          id: 'med-7',
-          type: 'car',
-          url: '/src/assets/images/club_vip_minivan_1796760513320.jpg',
-          caption: '전 일정 전용 VIP 미니밴 — 공항·호텔·골프장 프라이빗 이동',
-          sort: 7,
-        },
-        {
-          id: 'med-8',
-          type: 'dining',
-          url: '/src/assets/images/clubhouse_dining_terrace_1796760516522.jpg',
-          caption: '18번 홀이 내려다보이는 클럽하우스 테라스 라운지',
-          sort: 8,
-        },
-        {
-          id: 'med-9',
-          type: 'spa',
-          url: '/src/assets/images/spa_lao_massage_1796726142226.jpg',
-          caption: '라운딩 후 즐기는 라오스 전통안마 1.5시간 프라이빗 룸',
-          sort: 9,
-        },
+        { id: 'med-1', type: 'hero', url: '/src/assets/images/hero_vientiane_golf_1796726140695.jpg', caption: '비엔티안 챔피언십 코스의 이른 아침 페어웨이 전경', sort: 1 },
+        { id: 'med-2', type: 'golf', url: '/src/assets/images/course_lake_view_1796726139232.jpg', caption: 'Lake View Golf Club — 호수와 어우러진 시그니처 파4 홀', sort: 2 },
+        { id: 'med-3', type: 'golf', url: '/src/assets/images/course_long_vien_1796726138757.jpg', caption: 'Long Vien Golf Club — 넓은 페어웨이와 정교한 벙커 배치', sort: 3 },
+        { id: 'med-4', type: 'hotel', url: '/src/assets/images/resort_pool_terrace_1796760516065.jpg', caption: '4.5성 메콩강변 리조트 풀사이드 테라스 · 조용한 휴식 공간', sort: 4 },
+        { id: 'med-5', type: 'hotel', url: '/src/assets/images/hotel_luxury_twin_1796726141345.jpg', caption: '4.5성급 트윈 객실 — 여유로운 공간과 티크우드 인테리어', sort: 5 },
+        { id: 'med-6', type: 'hotel', url: '/src/assets/images/hotel_4star_boutique_1796760516412.jpg', caption: '시내 4성급 부티크 트윈 객실 — 야시장·맛집 차량 10분 접근성', sort: 6 },
+        { id: 'med-7', type: 'car', url: '/src/assets/images/club_vip_minivan_1796760513320.jpg', caption: '전 일정 전용 VIP 미니밴 — 공항·호텔·골프장 프라이빗 이동', sort: 7 },
+        { id: 'med-8', type: 'dining', url: '/src/assets/images/clubhouse_dining_terrace_1796760516522.jpg', caption: '18번 홀이 내려다보이는 클럽하우스 테라스 라운지', sort: 8 },
+        { id: 'med-9', type: 'spa', url: '/src/assets/images/spa_lao_massage_1796726142226.jpg', caption: '라운딩 후 즐기는 라오스 전통안마 1.5시간 프라이빗 룸', sort: 9 },
       ],
       itinerary: [
-        {
-          day: 1,
-          title: '인천 출발 · 비엔티안 도착 및 호텔 체크인',
-          schedule: [
-            '비엔티안 왓타이 국제공항 도착 후 현지 전담 스태프 미팅 (공항 송영 신청 시)',
-            '호텔 체크인 및 휴식 (메콩강 야시장·로컬 맛집 안내 가능)',
-          ],
-          meals: '불포함 (자유석식)',
-          stay: '비엔티안 4성 또는 4.5성 호텔',
-        },
-        {
-          day: 2,
-          title: '1라운드 — Lake View Golf Club 18H · 전통안마',
-          schedule: [
-            '호텔 조식 후 전용 미니밴으로 Lake View C.C 이동',
-            'Lake View 18홀 라운딩 (그린피 · 캐디 · 2인 1카트 포함)',
-            '라운딩 종료 후 라오스 전통안마 1.5시간으로 피로 회복',
-          ],
-          meals: '조식 (호텔식)',
-          stay: '비엔티안 4성 또는 4.5성 호텔',
-        },
-        {
-          day: 3,
-          title: '2라운드 — Long Vien Golf Club 18H · 자유 시내 투어',
-          schedule: [
-            '호텔 조식 후 Long Vien C.C 이동 및 18홀 라운딩',
-            '오후 시내 자유 일정 및 추천 현지 맛집·루프탑 라운지 안내',
-          ],
-          meals: '조식 (호텔식)',
-          stay: '비엔티안 4성 또는 4.5성 호텔',
-        },
-        {
-          day: 4,
-          title: '3라운드 — Lake View 또는 Long Vien 18H · 귀국',
-          schedule: [
-            '호텔 조식 및 체크아웃 후 선택 골프장 18홀 3라운드 진행',
-            '클럽하우스 샤워 및 환복 후 공항 이동, 비엔티안 출발',
-          ],
-          meals: '조식 (호텔식)',
-          stay: '기내 (또는 당일 귀국)',
-        },
+        { day: 1, title: '인천 출발 · 비엔티안 도착 및 호텔 체크인', schedule: ['비엔티안 왓타이 국제공항 도착 후 현지 전담 스태프 미팅', '호텔 체크인 및 휴식 (메콩강 야시장·로컬 맛집 안내 가능)'], meals: '불포함 (자유석식)', stay: '비엔티안 4성 또는 4.5성 호텔' },
+        { day: 2, title: '1라운드 — Lake View Golf Club 18H · 전통안마', schedule: ['호텔 조식 후 전용 미니밴으로 Lake View C.C 이동', 'Lake View 18홀 라운딩 (그린피 · 캐디 · 2인 1카트 포함)', '라운딩 종료 후 라오스 전통안마 1.5시간으로 피로 회복'], meals: '조식 (호텔식)', stay: '비엔티안 4성 또는 4.5성 호텔' },
+        { day: 3, title: '2라운드 — Long Vien Golf Club 18H · 자유 시내 투어', schedule: ['호텔 조식 후 Long Vien C.C 이동 및 18홀 라운딩', '오후 시내 자유 일정 및 추천 현지 맛집·루프탑 라운지 안내'], meals: '조식 (호텔식)', stay: '비엔티안 4성 또는 4.5성 호텔' },
+        { day: 4, title: '3라운드 — Lake View 또는 Long Vien 18H · 귀국', schedule: ['호텔 조식 및 체크아웃 후 선택 골프장 18홀 3라운드 진행', '클럽하우스 샤워 및 환복 후 공항 이동, 비엔티안 출발'], meals: '조식 (호텔식)', stay: '기내 (또는 당일 귀국)' },
       ],
       courses: [
-        {
-          name: 'Lake View Golf Club',
-          koreanName: '레이크뷰 골프 클럽',
-          holes: 18,
-          par: 72,
-          singleCartUsd: '$25 / 라운드',
-          description:
-            '비엔티안 공항에서 약 20분 거리에 위치한 도심형 명문 코스입니다. 거대한 호수를 따라 설계된 워터 해저드와 안정적인 페어웨이 관리 상태로 한국 골퍼들의 선호도가 가장 높습니다.',
-          highlights: ['전동 카트 페어웨이 진입 가능(우천 제외)', '깔끔한 클럽하우스 한식·현지식 메뉴', '전략적인 레이크 사이드 9번·18번 홀'],
-          imageUrl: '/src/assets/images/course_lake_view_1796726139232.jpg',
-        },
-        {
-          name: 'Long Vien Golf Club',
-          koreanName: '롱비엔 골프 클럽',
-          holes: 18,
-          par: 72,
-          singleCartUsd: '$13~$15 / 라운드',
-          description:
-            '탁 트인 평야 위에 조성된 리조트형 챔피언십 코스로, 시원한 드라이버 샷을 구사하기 좋은 넓은 페어웨이와 정교한 그린 스피드가 특징입니다.',
-          highlights: ['한국인 방문객이 선호하는 쾌적한 락커룸', '합리적인 싱글카트 요금 ($13~$15)', '일몰이 아름다운 야자수 조경'],
-          imageUrl: '/src/assets/images/course_long_vien_1796726138757.jpg',
-        },
+        { name: 'Lake View Golf Club', koreanName: '레이크뷰 골프 클럽', holes: 18, par: 72, singleCartUsd: '$25 / 라운드', description: '비엔티안 공항에서 약 20분 거리에 위치한 도심형 명문 코스입니다.', highlights: ['전동 카트 페어웨이 진입 가능', '깔끔한 클럽하우스 한식·현지식 메뉴', '전략적인 레이크 사이드 9번·18번 홀'], imageUrl: '/src/assets/images/course_lake_view_1796726139232.jpg' },
+        { name: 'Long Vien Golf Club', koreanName: '롱비엔 골프 클럽', holes: 18, par: 72, singleCartUsd: '$13~$15 / 라운드', description: '탁 트인 평야 위에 조성된 리조트형 챔피언십 코스입니다.', highlights: ['한국인 방문객이 선호하는 쾌적한 락커룸', '합리적인 싱글카트 요금', '일몰이 아름다운 야자수 조경'], imageUrl: '/src/assets/images/course_long_vien_1796726138757.jpg' },
       ],
       hotels: [
-        {
-          grade: '4star',
-          label: '4성급 트윈 (기본 포함)',
-          exampleNames: '비엔티안 시내 4성 비즈니스·부티크 호텔',
-          roomType: '스탠다드 / 디럭스 트윈 (2인 1실 · 2실)',
-          upgradeUsdCentsPerGroup: 0,
-          features: ['시내 주요 식당·야시장 도보 및 차량 10분', '매일 아침 호텔 조식 뷔페 포함', '안정적인 온수·와이파이 및 세탁 서비스 안내'],
-          imageUrl: '/src/assets/images/hotel_4star_boutique_1796760516412.jpg',
-        },
-        {
-          grade: '4.5star',
-          label: '4.5성급 트윈 (선택 업그레이드)',
-          exampleNames: '메콩강변 리조트형 4.5성 호텔 / 상위 부티크',
-          roomType: '프리미엄 디럭스 트윈 (2인 1실 · 2실)',
-          upgradeUsdCentsPerGroup: 12000,
-          features: ['여유로운 객실 면적 및 발코니/라운지 이용', '수영장·피트니스 등 부대시설 강화', '조용한 휴양형 리조트 컨디션'],
-          imageUrl: '/src/assets/images/hotel_luxury_twin_1796726141345.jpg',
-        },
+        { grade: '4star', label: '4성급 트윈 (기본 포함)', exampleNames: '비엔티안 시내 4성 비즈니스·부티크 호텔', roomType: '스탠다드 / 디럭스 트윈 (2인 1실 · 2실)', upgradeUsdCentsPerGroup: 0, features: ['시내 주요 식당·야시장 도보 및 차량 10분', '매일 아침 호텔 조식 뷔페 포함', '안정적인 온수·와이파이 및 세탁 서비스 안내'], imageUrl: '/src/assets/images/hotel_4star_boutique_1796760516412.jpg' },
+        { grade: '4.5star', label: '4.5성급 트윈 (선택 업그레이드)', exampleNames: '메콩강변 리조트형 4.5성 호텔 / 상위 부티크', roomType: '프리미엄 디럭스 트윈 (2인 1실 · 2실)', upgradeUsdCentsPerGroup: 12000, features: ['여유로운 객실 면적 및 발코니/라운지 이용', '수영장·피트니스 등 부대시설 강화', '조용한 휴양형 리조트 컨디션'], imageUrl: '/src/assets/images/hotel_luxury_twin_1796726141345.jpg' },
       ],
       inclusions: [
         '전 일정 4성(또는 선택 4.5성) 트윈 객실 3박 (2인 1실 · 조식 포함)',
@@ -445,41 +272,22 @@ function createInitialStore(): StoreData {
       ],
       exclusions: [
         '왕복 항공권 및 여행자 보험',
-        '호텔 조식 외 중·석식 일체 (현지 검증된 맛집·한식당 무료 안내)',
-        '공항 왕복 송영비 ($25 / 1인 · 도착 후 현지 스태프 직접 지불)',
+        '호텔 조식 외 중·석식 일체',
+        '공항 왕복 송영비 ($25 / 1인)',
         '기사·로컬 가이드·캐디 팁 및 개인 매너팁',
         '1인 1실 싱글룸, 싱글카트, 주말·공휴일 티오프 추가금',
       ],
       tips: [
-        {
-          target: '전용 기사 · 로컬 가이드',
-          amount: '1일 $10 (팀당 또는 인당 안내 기준 확정 시 표기)',
-          note: '일정 중 현지에서 직접 전달',
-        },
-        {
-          target: '전담 캐디 (18홀 기준)',
-          amount: '300,000 ~ 350,000 Kip ($14~$15 상당)',
-          note: '라운드 종료 후 1인 1캐디 직접 지불',
-        },
+        { target: '전용 기사 · 로컬 가이드', amount: '1일 $10', note: '일정 중 현지에서 직접 전달' },
+        { target: '전담 캐디 (18홀 기준)', amount: '300,000 ~ 350,000 Kip ($14~$15)', note: '라운드 종료 후 1인 1캐디 직접 지불' },
       ],
       specialNotes: [
-        'No Option · No Shopping 원칙: 강제 쇼핑센터 방문이나 불필요한 옵션 투어가 전혀 없는 순수 골프 라운딩 상품입니다.',
+        'No Option · No Shopping 원칙: 강제 쇼핑센터 방문이나 불필요한 옵션 투어가 전혀 없습니다.',
         '환율 기준: 원화 계좌 송금 시 송금일 기준 네이버 송금환율(전신환 매도율)을 적용합니다.',
-        '3인·5인·6인 1조 구성도 가능하며, 인원 변경 시 추가 카트비 및 차량 기준을 반영해 확정 금액을 안내합니다.',
       ],
       faqs: [
-        {
-          q: '견적서 금액 $1,950은 1인 기준인가요, 4인 1팀 총액인가요?',
-          a: '기본 상품 기준(TTL-3N01V)은 4인 1조 팀 총액 $1,950(1인당 약 $487.50 상당)을 기준으로 구성되어 있습니다. 3인 또는 5~6인 조 편성 시 예상 금액 계산기에서 인원별 차액을 자동 반영해 드리며, 최종 확정 금액은 담당자가 티오프 확정 후 견적서로 안내합니다.',
-        },
-        {
-          q: '3라운드 골프장은 언제 선택할 수 있나요?',
-          a: '예약 신청 단계에서 Lake View 또는 Long Vien 중 선호 코스를 지정하실 수 있으며, 현지 티타임 마감 상황에 따라 대안 코스를 함께 제안해 드립니다.',
-        },
-        {
-          q: '결제는 언제, 어떤 방식으로 진행되나요?',
-          a: '본 폐쇄몰에서는 온라인 카드 결제를 받지 않습니다. 예약 신청 후 관리자가 골프장 티타임과 호텔 객실을 확정하면 확정 견적서(PDF)를 발급해 드리며, 안내된 계좌로 송금일 네이버 송금환율 기준 원화 또는 USD로 입금해 주시면 됩니다.',
-        },
+        { q: '견적서 금액 $1,950은 1인 기준인가요, 4인 1팀 총액인가요?', a: '기본 상품 기준(TTL-3N01V)은 4인 1조 팀 총액 $1,950을 기준으로 구성되어 있습니다.' },
+        { q: '결제는 언제, 어떤 방식으로 진행되나요?', a: '본 폐쇄몰에서는 온라인 카드 결제를 받지 않으며, 확정 견적서 발행 후 안내된 계좌로 송금일 환율 기준 입금해 주시면 됩니다.' },
       ],
     },
     {
@@ -492,302 +300,257 @@ function createInitialStore(): StoreData {
       days: 5,
       holes: 72,
       groupSize: 4,
-      summary:
-        '4박 5일간 비엔티안 대표 3개 구장을 모두 경험하는 72홀 집중 라운딩 패키지입니다. 4.5성급 리조트 호텔과 전 일정 미니밴, 전통안마 2회가 포함되어 있어 장기 라운딩 동호회에 적합합니다.',
+      summary: '4박 5일간 비엔티안 대표 3개 구장을 모두 경험하는 72홀 집중 라운딩 패키지입니다.',
       isVisible: true,
       isFeatured: false,
       items: [
         { id: 'i2-1', sort: 1, category: 'hotel', name: '4.5성급 프리미엄 트윈', days: '4박', units: '2실', note: '2인 1실 · 조식 포함' },
-        { id: 'i2-2', sort: 2, category: 'golf', name: 'Lake View · Long Vien · 메콩 C.C 18H × 4R', days: '4일', units: '4명', note: '총 72홀 (그린·캐디·카트 포함)' },
+        { id: 'i2-2', sort: 2, category: 'golf', name: 'Lake View · Long Vien · 메콩 C.C 18H × 4R', days: '4일', units: '4명', note: '총 72홀' },
         { id: 'i2-3', sort: 3, category: 'guide', name: '한국어 전담 가이드', days: '5일', units: '1명', note: '공항 미팅부터 출국까지 케어' },
         { id: 'i2-4', sort: 4, category: 'car', name: '전용 VIP 미니밴', days: '4일', units: '1대', note: '기사·유류 포함' },
         { id: 'i2-5', sort: 5, category: 'massage', name: '라오스 전통안마 (1.5시간 × 2회)', days: '2회', units: '4명', note: '2·3일차 라운딩 후 진행' },
       ],
       options: [
-        {
-          id: 'opt2-single-room',
-          code: 'SINGLE_ROOM',
-          name: '1인 1실 싱글룸',
-          description: '1박당 $25 (4박 $100 / 1인)',
-          priceUsdCents: 2500,
-          unit: 'per_night_per_person',
-          unitLabel: '1박 / 1인',
-          isAuto: true,
-        },
-        {
-          id: 'opt2-weekend',
-          code: 'WEEKEND_TEEOFF',
-          name: '주말·공휴일 티오프 할증',
-          description: '토·일 라운드당 $15 적용',
-          priceUsdCents: 1500,
-          unit: 'per_round',
-          unitLabel: '1인 / 라운드',
-          isAuto: true,
-        },
-        {
-          id: 'opt2-airport',
-          code: 'AIRPORT_PICKUP',
-          name: '공항 왕복 송영',
-          description: '1인 $25 (현지 스태프 직접 지불)',
-          priceUsdCents: 2500,
-          unit: 'per_person',
-          unitLabel: '1인 왕복',
-          isAuto: true,
-        },
+        { id: 'opt2-single-room', code: 'SINGLE_ROOM', name: '1인 1실 싱글룸', description: '1박당 $25 (4박 $100 / 1인)', priceUsdCents: 2500, unit: 'per_night_per_person', unitLabel: '1박 / 1인', isAuto: true },
+        { id: 'opt2-weekend', code: 'WEEKEND_TEEOFF', name: '주말·공휴일 티오프 할증', description: '토·일 라운드당 $15 적용', priceUsdCents: 1500, unit: 'per_round', unitLabel: '1인 / 라운드', isAuto: true },
+        { id: 'opt2-airport', code: 'AIRPORT_PICKUP', name: '공항 왕복 송영', description: '1인 $25', priceUsdCents: 2500, unit: 'per_person', unitLabel: '1인 왕복', isAuto: true },
       ],
       media: [
-        {
-          id: 'med2-1',
-          type: 'hero',
-          url: '/src/assets/images/resort_pool_terrace_1796760516065.jpg',
-          caption: '4.5성 메콩 리조트 고정 & 72홀 프리미엄 일정',
-          sort: 1,
-        },
-        {
-          id: 'med2-2',
-          type: 'golf',
-          url: '/src/assets/images/course_long_vien_1796726138757.jpg',
-          caption: 'Long Vien Golf Club — 장타 공략이 매력적인 리조트 코스',
-          sort: 2,
-        },
-        {
-          id: 'med2-3',
-          type: 'golf',
-          url: '/src/assets/images/course_lake_view_1796726139232.jpg',
-          caption: 'Lake View Golf Club 워터 해저드 시그니처 홀',
-          sort: 3,
-        },
-        {
-          id: 'med2-4',
-          type: 'hotel',
-          url: '/src/assets/images/hotel_luxury_twin_1796726141345.jpg',
-          caption: '4.5성 리조트 스위트 트윈 객실',
-          sort: 4,
-        },
-        {
-          id: 'med2-5',
-          type: 'car',
-          url: '/src/assets/images/club_vip_minivan_1796760513320.jpg',
-          caption: '전 일정 전용 VIP 미니밴 & 한국어 전담 가이드',
-          sort: 5,
-        },
-        {
-          id: 'med2-6',
-          type: 'dining',
-          url: '/src/assets/images/clubhouse_dining_terrace_1796760516522.jpg',
-          caption: '라운딩 후 즐기는 클럽하우스 테라스 라운지',
-          sort: 6,
-        },
-        {
-          id: 'med2-7',
-          type: 'spa',
-          url: '/src/assets/images/spa_lao_massage_1796726142226.jpg',
-          caption: '라오스 전통안마 1.5시간 × 2회 포함',
-          sort: 7,
-        },
+        { id: 'med2-1', type: 'hero', url: '/src/assets/images/resort_pool_terrace_1796760516065.jpg', caption: '4.5성 메콩 리조트 고정 & 72홀 프리미엄 일정', sort: 1 },
+        { id: 'med2-2', type: 'golf', url: '/src/assets/images/course_long_vien_1796726138757.jpg', caption: 'Long Vien Golf Club', sort: 2 },
+        { id: 'med2-3', type: 'golf', url: '/src/assets/images/course_lake_view_1796726139232.jpg', caption: 'Lake View Golf Club', sort: 3 },
       ],
       itinerary: [
-        { day: 1, title: '비엔티안 도착 및 리조트 체크인', schedule: ['공항 미팅 후 리조트 체크인, 환영 석식 맛집 안내'], meals: '불포함', stay: '4.5성 리조트 호텔' },
-        { day: 2, title: '1라운드 — Lake View 18H · 전통안마 1회', schedule: ['오전 티오프 후 휴식 및 전통안마 1.5시간'], meals: '조식', stay: '4.5성 리조트 호텔' },
-        { day: 3, title: '2라운드 — Long Vien 18H · 시내 라운지', schedule: ['롱비엔 18홀 라운딩 및 메콩강변 석식'], meals: '조식', stay: '4.5성 리조트 호텔' },
-        { day: 4, title: '3라운드 — 메콩 C.C 18H · 전통안마 2회', schedule: ['메콩 코스 18홀 라운딩 및 전통안마 1.5시간'], meals: '조식', stay: '4.5성 리조트 호텔' },
+        { day: 1, title: '비엔티안 도착 및 리조트 체크인', schedule: ['공항 미팅 후 리조트 체크인'], meals: '불포함', stay: '4.5성 리조트 호텔' },
+        { day: 2, title: '1라운드 — Lake View 18H · 전통안마 1회', schedule: ['오전 티오프 후 휴식 및 전통안마'], meals: '조식', stay: '4.5성 리조트 호텔' },
+        { day: 3, title: '2라운드 — Long Vien 18H', schedule: ['롱비엔 18홀 라운딩'], meals: '조식', stay: '4.5성 리조트 호텔' },
+        { day: 4, title: '3라운드 — 메콩 C.C 18H · 전통안마 2회', schedule: ['메콩 코스 18홀 라운딩'], meals: '조식', stay: '4.5성 리조트 호텔' },
         { day: 5, title: '4라운드 — 선택 18H · 출국', schedule: ['마지막 18홀 라운딩 후 공항 샌딩'], meals: '조식', stay: '귀국' },
       ],
       courses: [
-        {
-          name: 'Lake View Golf Club',
-          koreanName: '레이크뷰 골프 클럽',
-          holes: 18,
-          par: 72,
-          singleCartUsd: '$25 / 라운드',
-          description: '도심과 가까워 이동 피로도가 적고 호수 풍광이 빼어난 비엔티안 대표 코스.',
-          highlights: ['페어웨이 카트 진입', '안정적 그린 상태'],
-          imageUrl: '/src/assets/images/course_lake_view_1796726139232.jpg',
-        },
-        {
-          name: 'Long Vien Golf Club',
-          koreanName: '롱비엔 골프 클럽',
-          holes: 18,
-          par: 72,
-          singleCartUsd: '$15 / 라운드',
-          description: '시원한 장타 공략이 매력적인 리조트형 18홀 코스.',
-          highlights: ['쾌적한 클럽하우스', '합리적 싱글카트'],
-          imageUrl: '/src/assets/images/course_long_vien_1796726138757.jpg',
-        },
+        { name: 'Lake View Golf Club', koreanName: '레이크뷰 골프 클럽', holes: 18, par: 72, singleCartUsd: '$25 / 라운드', description: '도심과 가까운 대표 코스', highlights: ['카트 진입'], imageUrl: '/src/assets/images/course_lake_view_1796726139232.jpg' },
+        { name: 'Long Vien Golf Club', koreanName: '롱비엔 골프 클럽', holes: 18, par: 72, singleCartUsd: '$15 / 라운드', description: '장타 공략 리조트 코스', highlights: ['쾌적한 락커'], imageUrl: '/src/assets/images/course_long_vien_1796726138757.jpg' },
       ],
       hotels: [
-        {
-          grade: '4.5star',
-          label: '4.5성 리조트 트윈 (기본 포함)',
-          exampleNames: '메콩강변 리조트형 4.5성 호텔',
-          roomType: '디럭스 트윈 (2인 1실 · 2실)',
-          upgradeUsdCentsPerGroup: 0,
-          features: ['수영장 및 리조트 정원', '조식 뷔페 포함'],
-          imageUrl: '/src/assets/images/hotel_luxury_twin_1796726141345.jpg',
-        },
+        { grade: '4.5star', label: '4.5성 리조트 트윈 (기본 포함)', exampleNames: '메콩강변 리조트형 4.5성 호텔', roomType: '디럭스 트윈', upgradeUsdCentsPerGroup: 0, features: ['수영장 및 정원'], imageUrl: '/src/assets/images/hotel_luxury_twin_1796726141345.jpg' },
       ],
-      inclusions: ['4.5성 호텔 4박(조식 포함)', '72홀 그린·캐디·2인 카트', '전용 VIP 미니밴 4일', '한국어 가이드 5일', '전통안마 1.5H × 2회'],
-      exclusions: ['항공권 및 보험', '중·석식', '공항 송영 $25/인', '기사·가이드·캐디 팁'],
-      tips: [
-        { target: '기사 · 가이드', amount: '1일 $10', note: '현지 직접 지불' },
-        { target: '캐디', amount: '300,000~350,000 Kip ($14~$15)', note: '라운드별 1인 1캐디' },
-      ],
-      specialNotes: ['No Option · No Shopping 원칙 준수', '송금일 네이버 송금환율 기준'],
-      faqs: [
-        { q: '4박 5일 일정 중 휴식일 조정이 가능한가요?', a: '네, 4일 중 하루를 관광·휴식일로 전환하는 맞춤 견적도 가능합니다.' },
-      ],
+      inclusions: ['4.5성 호텔 4박', '72홀 그린·캐디·카트', '전용 미니밴 4일', '한국어 가이드 5일', '전통안마 2회'],
+      exclusions: ['항공권 및 보험', '중·석식', '공항 송영 $25/인'],
+      tips: [{ target: '기사 · 가이드', amount: '1일 $10', note: '현지 직접 지불' }],
+      specialNotes: ['No Option · No Shopping 원칙 준수'],
+      faqs: [{ q: '휴식일 조정이 가능한가요?', a: '네, 맞춤 견적이 가능합니다.' }],
     },
   ];
 
-  const tourPrices = [
-    // TTL-3N01V: 4인 1조 총액 기준 $1,950 (일반회원) / $1,780 (파트너) / $1,520 (원가)
-    { tourId: 'tour-ttl-3n01v', grade: 'member' as const, priceUsdCents: 195000, priceBasis: 'per_group' as const },
-    { tourId: 'tour-ttl-3n01v', grade: 'partner' as const, priceUsdCents: 178000, priceBasis: 'per_group' as const },
-    { tourId: 'tour-ttl-3n01v', grade: 'admin' as const, priceUsdCents: 152000, priceBasis: 'per_group' as const },
-    // TTL-4N02V: 4인 1조 총액 기준 $2,640 (일반회원) / $2,400 (파트너) / $2,080 (원가)
-    { tourId: 'tour-ttl-4n02v', grade: 'member' as const, priceUsdCents: 264000, priceBasis: 'per_group' as const },
-    { tourId: 'tour-ttl-4n02v', grade: 'partner' as const, priceUsdCents: 240000, priceBasis: 'per_group' as const },
-    { tourId: 'tour-ttl-4n02v', grade: 'admin' as const, priceUsdCents: 208000, priceBasis: 'per_group' as const },
-  ];
+  for (const t of toursData) {
+    insertTour.run(
+      t.id, t.code, t.title, t.subtitle, t.location, t.nights, t.days, t.holes, t.groupSize, t.summary,
+      t.isVisible ? 1 : 0, t.isFeatured ? 1 : 0,
+      JSON.stringify(t.items), JSON.stringify(t.options), JSON.stringify(t.media), JSON.stringify(t.itinerary),
+      JSON.stringify(t.courses), JSON.stringify(t.hotels), JSON.stringify(t.inclusions), JSON.stringify(t.exclusions),
+      JSON.stringify(t.tips), JSON.stringify(t.specialNotes), JSON.stringify(t.faqs)
+    );
+  }
 
-  const bookings: BookingRecord[] = [
-    {
-      id: 'bk-1001',
-      bookingNumber: 'GD-202612-001',
-      userId: 'usr-member',
-      userName: '김민수',
-      userPhone: '010-4512-3388',
-      userCompany: '강남 이글스 동호회',
-      userGrade: 'member',
-      clientName: '김민수 외 3인',
-      tourId: 'tour-ttl-3n01v',
-      tourCode: 'TTL-3N01V',
-      tourTitle: '비엔티안 54홀 자유형',
-      startDate: '2027-01-14',
-      people: 4,
-      hotelGrade: '4.5star',
-      guideType: 'local_lao',
-      singleRoomCount: 0,
-      airportPickup: true,
-      singleCartRounds: 0,
-      weekendRounds: 2,
-      thirdRoundCourse: 'Long Vien 18H',
-      requestNote: '2일차 Lake View 오전 07:30 이전 티오프 선호합니다.',
-      basePriceUsdCents: 195000,
-      estimateUsdCents: 229000,
-      finalUsdCents: 228000,
-      exchangeRateKrw: 1412,
-      status: 'confirmed',
-      adminMemo: 'Lake View 07:24 / Long Vien 07:40 티타임 홀딩 완료. 4.5성 메콩 리조트 2실 배정.',
-      breakdown: [
-        { label: '기본 패키지 (4인 1조 · 54홀)', amountUsdCents: 195000 },
-        { label: '4.5성 호텔 업그레이드 (3박 2실)', amountUsdCents: 12000 },
-        { label: '주말 티오프 할증 (2라운드 × 4인 × $15)', amountUsdCents: 12000 },
-        { label: '공항 왕복 송영 (4인 × $25)', amountUsdCents: 10000 },
-      ],
-      createdAt: '2026-12-03T06:30:00.000Z',
-      updatedAt: '2026-12-04T02:15:00.000Z',
-    },
-    {
-      id: 'bk-1002',
-      bookingNumber: 'GD-202612-002',
-      userId: 'usr-partner',
-      userName: '박지연',
-      userPhone: '010-7789-4210',
-      userCompany: '서울투어 파트너스',
-      userGrade: 'partner',
-      clientName: '정성호 대표님 팀 (4인)',
-      tourId: 'tour-ttl-3n01v',
-      tourCode: 'TTL-3N01V',
-      tourTitle: '비엔티안 54홀 자유형',
-      startDate: '2027-01-21',
-      people: 4,
-      hotelGrade: '4star',
-      guideType: 'korean_speaking',
-      singleRoomCount: 1,
-      airportPickup: true,
-      singleCartRounds: 3,
-      weekendRounds: 1,
-      thirdRoundCourse: 'Lake View 18H',
-      requestNote: '파트너 대리 예약입니다. 고객명 정성호 대표님으로 견적서 발행 부탁드립니다.',
-      basePriceUsdCents: 178000,
-      estimateUsdCents: 222000,
-      finalUsdCents: 220000,
-      exchangeRateKrw: 1412,
-      status: 'paid',
-      adminMemo: '입금 확인 완료 (원화 송금환율 1,412원 기준). 한국어 가이드 김실장 배정.',
-      breakdown: [
-        { label: '파트너 전용 기본가 (4인 1조 · 54홀)', amountUsdCents: 178000 },
-        { label: '한국어 가이드 업그레이드 (4일)', amountUsdCents: 16000 },
-        { label: '1인 1실 추가 (1인 × 3박 × $20)', amountUsdCents: 6000 },
-        { label: '주말 티오프 할증 (1라운드 × 4인 × $15)', amountUsdCents: 6000 },
-        { label: '싱글카트 예상 (3라운드 × $20)', amountUsdCents: 6000 },
-        { label: '공항 왕복 송영 (4인 × $25)', amountUsdCents: 10000 },
-      ],
-      createdAt: '2026-12-01T04:10:00.000Z',
-      updatedAt: '2026-12-05T09:00:00.000Z',
-    },
-  ];
+  // Seed tour prices
+  const insertPrice = db.prepare(`
+    INSERT INTO tour_prices (tour_id, grade, price_usd_cents, price_basis)
+    VALUES (?, ?, ?, ?)
+  `);
+  insertPrice.run('tour-ttl-3n01v', 'member', 195000, 'per_group');
+  insertPrice.run('tour-ttl-3n01v', 'partner', 178000, 'per_group');
+  insertPrice.run('tour-ttl-3n01v', 'admin', 152000, 'per_group');
+  insertPrice.run('tour-ttl-4n02v', 'member', 264000, 'per_group');
+  insertPrice.run('tour-ttl-4n02v', 'partner', 240000, 'per_group');
+  insertPrice.run('tour-ttl-4n02v', 'admin', 208000, 'per_group');
 
-  const notices: NoticeRecord[] = [
-    {
-      id: 'ntc-1',
-      title: '[필독] 송금일 기준 네이버 송금환율 적용 및 입금 안내',
-      category: '환율안내',
-      body: '본 회원 전용 몰의 모든 패키지 금액은 USD 기준이며, 원화 계좌 이체 시 입금 당일 오전 10시 고시 "네이버 송금환율(전신환 매도율)"을 적용합니다.\n\n예약 신청 단계에서는 예상 금액만 안내되며, 관리자가 골프장 티오프와 호텔 객실 가능 여부를 확인한 후 확정 견적서(PDF)와 입금 계좌를 안내해 드립니다.',
-      isPinned: true,
-      createdAt: '2026-12-01T01:00:00.000Z',
-    },
-    {
-      id: 'ntc-2',
-      title: '2026-2027 동계 성수기(12월~2월) Lake View & Long Vien 티타임 안내',
-      category: '성수기',
-      body: '12월부터 2월은 비엔티안 건기 최성수기로, 오전 07:00~08:30 골든 티타임이 출발 3주 전 조기 마감되는 경우가 많습니다.\n\n주말(토·일) 및 라오스 공휴일 티오프는 구장별로 $10~$15의 추가 요금이 발생하며, 예약 계산기에서 출발일 선택 시 자동으로 주말 라운드 수가 계산됩니다.',
-      isPinned: true,
-      createdAt: '2026-12-04T03:00:00.000Z',
-    },
-    {
-      id: 'ntc-3',
-      title: 'Long Vien 골프장 카트 및 캐디 매너팁 안내',
-      category: '골프장',
-      body: '롱비엔 C.C는 2인 1카트 기준이 기본 포함되어 있으며, 싱글카트 희망 시 $13~$15(레이크뷰는 $25)가 추가됩니다.\n\n캐디 팁은 18홀 종료 후 300,000~350,000 Kip($14~15 상당)을 1인 1캐디에게 직접 전달해 주시기 바랍니다.',
-      isPinned: false,
-      createdAt: '2026-12-06T05:00:00.000Z',
-    },
-  ];
+  // Seed bookings
+  const insertBooking = db.prepare(`
+    INSERT INTO bookings (id, booking_number, user_id, user_name, user_phone, user_company, user_grade, client_name, tour_id, tour_code, tour_title, start_date, people, hotel_grade, guide_type, single_room_count, airport_pickup, single_cart_rounds, weekend_rounds, third_round_course, request_note, base_price_usd_cents, estimate_usd_cents, final_usd_cents, exchange_rate_krw, status, admin_memo, breakdown_json, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
 
-  const auditLogs: AuditLogRecord[] = [
-    {
-      id: 'aud-1',
-      adminId: 'usr-admin',
-      adminName: '이정훈',
-      action: '예약 입금 확인',
-      target: 'GD-202612-002 (박지연 · 서울투어 파트너스)',
-      before: '확정 (입금 대기)',
-      after: '입금 완료 ($2,200)',
-      createdAt: '2026-12-05T09:00:00.000Z',
-    },
-    {
-      id: 'aud-2',
-      adminId: 'usr-admin',
-      adminName: '이정훈',
-      action: '예약 금액 확정',
-      target: 'GD-202612-001 (김민수)',
-      before: '신청 ($2,290 예상)',
-      after: '확정 ($2,280)',
-      createdAt: '2026-12-04T02:15:00.000Z',
-    },
-    {
-      id: 'aud-3',
-      adminId: 'usr-admin',
-      adminName: '이정훈',
-      action: '초대코드 발급',
-      target: 'PARTNER-KR01',
-      before: '-',
-      after: '파트너 등급 / 최대 15회',
-      createdAt: now,
-    },
-  ];
+  insertBooking.run(
+    'bk-1001', 'GD-202612-001', 'usr-member', '김민수', '010-4512-3388', '강남 이글스 동호회', 'member', '김민수 외 3인',
+    'tour-ttl-3n01v', 'TTL-3N01V', '비엔티안 54홀 자유형', '2027-01-14', 4, '4.5star', 'local_lao', 0, 1, 0, 2, 'Long Vien 18H',
+    '2일차 Lake View 오전 07:30 이전 티오프 선호합니다.', 195000, 229000, 228000, 1412, 'confirmed',
+    'Lake View 07:24 / Long Vien 07:40 티타임 홀딩 완료.',
+    JSON.stringify([
+      { label: '기본 패키지 (4인 1조 · 54홀)', amountUsdCents: 195000 },
+      { label: '4.5성 호텔 업그레이드 (3박 2실)', amountUsdCents: 12000 },
+      { label: '주말 티오프 할증 (2라운드 × 4인 × $15)', amountUsdCents: 12000 },
+      { label: '공항 왕복 송영 (4인 × $25)', amountUsdCents: 10000 },
+    ]),
+    '2026-12-03T06:30:00.000Z', '2026-12-04T02:15:00.000Z'
+  );
+
+  insertBooking.run(
+    'bk-1002', 'GD-202612-002', 'usr-partner', '박지연', '010-7789-4210', '서울투어 파트너스', 'partner', '정성호 대표님 팀 (4인)',
+    'tour-ttl-3n01v', 'TTL-3N01V', '비엔티안 54홀 자유형', '2027-01-21', 4, '4star', 'korean_speaking', 1, 1, 3, 1, 'Lake View 18H',
+    '파트너 대리 예약입니다.', 178000, 222000, 220000, 1412, 'paid',
+    '입금 확인 완료. 한국어 가이드 김실장 배정.',
+    JSON.stringify([
+      { label: '파트너 전용 기본가 (4인 1조 · 54홀)', amountUsdCents: 178000 },
+      { label: '한국어 가이드 업그레이드 (4일)', amountUsdCents: 16000 },
+      { label: '1인 1실 추가 (1인 × 3박 × $20)', amountUsdCents: 6000 },
+      { label: '주말 티오프 할증 (1라운드 × 4인 × $15)', amountUsdCents: 6000 },
+      { label: '싱글카트 예상 (3라운드 × $20)', amountUsdCents: 6000 },
+      { label: '공항 왕복 송영 (4인 × $25)', amountUsdCents: 10000 },
+    ]),
+    '2026-12-01T04:10:00.000Z', '2026-12-05T09:00:00.000Z'
+  );
+
+  // Seed notices
+  const insertNotice = db.prepare(`
+    INSERT INTO notices (id, title, category, body, is_pinned, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  insertNotice.run('ntc-1', '[필독] 송금일 기준 네이버 송금환율 적용 및 입금 안내', '환율안내', '본 회원 전용 몰의 모든 패키지 금액은 USD 기준이며, 원화 계좌 이체 시 입금 당일 오전 10시 고시 "네이버 송금환율(전신환 매도율)"을 적용합니다.', 1, '2026-12-01T01:00:00.000Z');
+  insertNotice.run('ntc-2', '2026-2027 동계 성수기(12월~2월) Lake View & Long Vien 티타임 안내', '성수기', '12월부터 2월은 비엔티안 건기 최성수기로, 오전 07:00~08:30 골든 티타임이 출발 3주 전 조기 마감되는 경우가 많습니다.', 1, '2026-12-04T03:00:00.000Z');
+  insertNotice.run('ntc-3', 'Long Vien 골프장 카트 및 캐디 매너팁 안내', '골프장', '롱비엔 C.C는 2인 1카트 기준이 기본 포함되어 있으며, 싱글카트 희망 시 $13~$15가 추가됩니다.', 0, '2026-12-06T05:00:00.000Z');
+
+  // Seed audit logs
+  const insertAudit = db.prepare(`
+    INSERT INTO audit_logs (id, admin_id, admin_name, action, target, before_val, after_val, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  insertAudit.run('aud-1', 'usr-admin', '이정훈', '예약 입금 확인', 'GD-202612-002 (박지연 · 서울투어 파트너스)', '확정 (입금 대기)', '입금 완료 ($2,200)', '2026-12-05T09:00:00.000Z');
+  insertAudit.run('aud-2', 'usr-admin', '이정훈', '예약 금액 확정', 'GD-202612-001 (김민수)', '신청 ($2,290 예상)', '확정 ($2,280)', '2026-12-04T02:15:00.000Z');
+  insertAudit.run('aud-3', 'usr-admin', '이정훈', '초대코드 발급', 'PARTNER-KR01', '-', '파트너 등급 / 최대 15회', now);
+}
+
+seedDatabaseIfEmpty();
+
+export function getStore(): StoreData {
+  // Read all tables into StoreData structure
+  const usersStmt = db.prepare('SELECT * FROM users ORDER BY created_at DESC');
+  const usersRows = usersStmt.all() as any[];
+  const users: UserRecord[] = usersRows.map((r) => ({
+    id: r.id,
+    email: r.email,
+    passwordHash: r.password_hash,
+    name: r.name,
+    phone: r.phone,
+    kakaoId: r.kakao_id,
+    company: r.company,
+    grade: r.grade as UserGrade,
+    inviteId: r.invite_id,
+    approvedAt: r.approved_at,
+    failedAttempts: r.failed_attempts,
+    lockedUntil: r.locked_until,
+    memo: r.memo,
+    createdAt: r.created_at,
+  }));
+
+  const invitesStmt = db.prepare('SELECT * FROM invites ORDER BY created_at DESC');
+  const invitesRows = invitesStmt.all() as any[];
+  const invites: InviteRecord[] = invitesRows.map((r) => ({
+    id: r.id,
+    code: r.code,
+    defaultGrade: r.default_grade,
+    maxUses: r.max_uses,
+    usedCount: r.used_count,
+    expiresAt: r.expires_at,
+    memo: r.memo,
+    isActive: Boolean(r.is_active),
+    createdAt: r.created_at,
+  }));
+
+  const toursStmt = db.prepare('SELECT * FROM tours');
+  const toursRows = toursStmt.all() as any[];
+  const tours: TourRecord[] = toursRows.map((r) => ({
+    id: r.id,
+    code: r.code,
+    title: r.title,
+    subtitle: r.subtitle,
+    location: r.location,
+    nights: r.nights,
+    days: r.days,
+    holes: r.holes,
+    groupSize: r.group_size,
+    summary: r.summary,
+    isVisible: Boolean(r.is_visible),
+    isFeatured: Boolean(r.is_featured),
+    items: JSON.parse(r.items_json),
+    options: JSON.parse(r.options_json),
+    media: JSON.parse(r.media_json),
+    itinerary: JSON.parse(r.itinerary_json),
+    courses: JSON.parse(r.courses_json),
+    hotels: JSON.parse(r.hotels_json),
+    inclusions: JSON.parse(r.inclusions_json),
+    exclusions: JSON.parse(r.exclusions_json),
+    tips: JSON.parse(r.tips_json),
+    specialNotes: JSON.parse(r.special_notes_json),
+    faqs: JSON.parse(r.faqs_json),
+  }));
+
+  const pricesStmt = db.prepare('SELECT * FROM tour_prices');
+  const pricesRows = pricesStmt.all() as any[];
+  const tourPrices = pricesRows.map((r) => ({
+    tourId: r.tour_id,
+    grade: r.grade as 'member' | 'partner' | 'admin',
+    priceUsdCents: r.price_usd_cents,
+    priceBasis: r.price_basis,
+  }));
+
+  const bookingsStmt = db.prepare('SELECT * FROM bookings ORDER BY created_at DESC');
+  const bookingsRows = bookingsStmt.all() as any[];
+  const bookings: BookingRecord[] = bookingsRows.map((r) => ({
+    id: r.id,
+    bookingNumber: r.booking_number,
+    userId: r.user_id,
+    userName: r.user_name,
+    userPhone: r.user_phone,
+    userCompany: r.user_company,
+    userGrade: r.user_grade as UserGrade,
+    clientName: r.client_name,
+    tourId: r.tour_id,
+    tourCode: r.tour_code,
+    tourTitle: r.tour_title,
+    startDate: r.start_date,
+    people: r.people,
+    hotelGrade: r.hotel_grade,
+    guideType: r.guide_type,
+    singleRoomCount: r.single_room_count,
+    airportPickup: Boolean(r.airport_pickup),
+    singleCartRounds: r.single_cart_rounds,
+    weekendRounds: r.weekend_rounds,
+    thirdRoundCourse: r.third_round_course,
+    requestNote: r.request_note,
+    basePriceUsdCents: r.base_price_usd_cents,
+    estimateUsdCents: r.estimate_usd_cents,
+    finalUsdCents: r.final_usd_cents,
+    exchangeRateKrw: r.exchange_rate_krw,
+    status: r.status,
+    adminMemo: r.admin_memo,
+    breakdown: JSON.parse(r.breakdown_json),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const noticesStmt = db.prepare('SELECT * FROM notices ORDER BY created_at DESC');
+  const noticesRows = noticesStmt.all() as any[];
+  const notices: NoticeRecord[] = noticesRows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    category: r.category,
+    body: r.body,
+    isPinned: Boolean(r.is_pinned),
+    createdAt: r.created_at,
+  }));
+
+  const auditsStmt = db.prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 200');
+  const auditsRows = auditsStmt.all() as any[];
+  const auditLogs: AuditLogRecord[] = auditsRows.map((r) => ({
+    id: r.id,
+    adminId: r.admin_id,
+    adminName: r.admin_name,
+    action: r.action,
+    target: r.target,
+    before: r.before_val,
+    after: r.after_val,
+    createdAt: r.created_at,
+  }));
 
   return {
     users,
@@ -800,68 +563,101 @@ function createInitialStore(): StoreData {
   };
 }
 
-let cachedStore: StoreData | null = null;
-
-export function getStore(): StoreData {
-  if (cachedStore) return cachedStore;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-  if (!fs.existsSync(STORE_PATH)) {
-    cachedStore = createInitialStore();
-    saveStore(cachedStore);
-    return cachedStore;
-  }
-  try {
-    const raw = fs.readFileSync(STORE_PATH, 'utf-8');
-    const parsed = JSON.parse(raw) as StoreData;
-    const seed = createInitialStore();
-    let migrated = false;
-
-    for (const seedTour of seed.tours) {
-      const existing = parsed.tours.find((t) => t.id === seedTour.id);
-      if (!existing) continue;
-      const existingUrls = new Set(existing.media.map((m) => m.url));
-      const needsMediaSync =
-        seedTour.media.some((m) => !existingUrls.has(m.url)) ||
-        (seedTour.id === 'tour-ttl-4n02v' &&
-          existing.media[0]?.url !== seedTour.media[0]?.url);
-      if (needsMediaSync) {
-        existing.media = seedTour.media;
-        migrated = true;
-      }
-      const existing4Star = existing.hotels.find((h) => h.grade === '4star');
-      const seed4Star = seedTour.hotels.find((h) => h.grade === '4star');
-      if (
-        existing4Star &&
-        seed4Star &&
-        existing4Star.imageUrl !== seed4Star.imageUrl
-      ) {
-        existing4Star.imageUrl = seed4Star.imageUrl;
-        migrated = true;
-      }
-    }
-
-    cachedStore = parsed;
-    if (migrated) {
-      saveStore(cachedStore);
-    }
-    return cachedStore;
-  } catch {
-    cachedStore = createInitialStore();
-    saveStore(cachedStore);
-    return cachedStore;
-  }
-}
-
 export function saveStore(data: StoreData): void {
-  cachedStore = data;
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  // Sync in-memory modifications back to SQLite tables transactionally
+  db.exec('BEGIN TRANSACTION;');
+  try {
+    // Users
+    db.exec('DELETE FROM users;');
+    const insertUser = db.prepare(`
+      INSERT INTO users (id, email, password_hash, name, phone, kakao_id, company, grade, invite_id, approved_at, failed_attempts, locked_until, memo, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const u of data.users) {
+      insertUser.run(
+        u.id, u.email, u.passwordHash, u.name, u.phone, u.kakaoId, u.company, u.grade,
+        u.inviteId, u.approvedAt, u.failedAttempts, u.lockedUntil, u.memo, u.createdAt
+      );
+    }
+
+    // Invites
+    db.exec('DELETE FROM invites;');
+    const insertInvite = db.prepare(`
+      INSERT INTO invites (id, code, default_grade, max_uses, used_count, expires_at, memo, is_active, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const i of data.invites) {
+      insertInvite.run(
+        i.id, i.code, i.defaultGrade, i.maxUses, i.usedCount, i.expiresAt, i.memo,
+        i.isActive ? 1 : 0, i.createdAt
+      );
+    }
+
+    // Tours & Tour Prices
+    db.exec('DELETE FROM tours;');
+    db.exec('DELETE FROM tour_prices;');
+    const insertTour = db.prepare(`
+      INSERT INTO tours (id, code, title, subtitle, location, nights, days, holes, group_size, summary, is_visible, is_featured, items_json, options_json, media_json, itinerary_json, courses_json, hotels_json, inclusions_json, exclusions_json, tips_json, special_notes_json, faqs_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertPrice = db.prepare(`
+      INSERT INTO tour_prices (tour_id, grade, price_usd_cents, price_basis)
+      VALUES (?, ?, ?, ?)
+    `);
+    for (const t of data.tours) {
+      insertTour.run(
+        t.id, t.code, t.title, t.subtitle, t.location, t.nights, t.days, t.holes, t.groupSize, t.summary,
+        t.isVisible ? 1 : 0, t.isFeatured ? 1 : 0,
+        JSON.stringify(t.items), JSON.stringify(t.options), JSON.stringify(t.media), JSON.stringify(t.itinerary),
+        JSON.stringify(t.courses), JSON.stringify(t.hotels), JSON.stringify(t.inclusions), JSON.stringify(t.exclusions),
+        JSON.stringify(t.tips), JSON.stringify(t.specialNotes), JSON.stringify(t.faqs)
+      );
+    }
+    for (const p of data.tourPrices) {
+      insertPrice.run(p.tourId, p.grade, p.priceUsdCents, p.priceBasis);
+    }
+
+    // Bookings
+    db.exec('DELETE FROM bookings;');
+    const insertBooking = db.prepare(`
+      INSERT INTO bookings (id, booking_number, user_id, user_name, user_phone, user_company, user_grade, client_name, tour_id, tour_code, tour_title, start_date, people, hotel_grade, guide_type, single_room_count, airport_pickup, single_cart_rounds, weekend_rounds, third_round_course, request_note, base_price_usd_cents, estimate_usd_cents, final_usd_cents, exchange_rate_krw, status, admin_memo, breakdown_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const b of data.bookings) {
+      insertBooking.run(
+        b.id, b.bookingNumber, b.userId, b.userName, b.userPhone, b.userCompany, b.userGrade, b.clientName,
+        b.tourId, b.tourCode, b.tourTitle, b.startDate, b.people, b.hotelGrade, b.guideType, b.singleRoomCount,
+        b.airportPickup ? 1 : 0, b.singleCartRounds, b.weekendRounds, b.thirdRoundCourse, b.requestNote,
+        b.basePriceUsdCents, b.estimateUsdCents, b.finalUsdCents, b.exchangeRateKrw, b.status, b.adminMemo,
+        JSON.stringify(b.breakdown), b.createdAt, b.updatedAt
+      );
+    }
+
+    // Notices
+    db.exec('DELETE FROM notices;');
+    const insertNotice = db.prepare(`
+      INSERT INTO notices (id, title, category, body, is_pinned, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    for (const n of data.notices) {
+      insertNotice.run(n.id, n.title, n.category, n.body, n.isPinned ? 1 : 0, n.createdAt);
+    }
+
+    // Audit Logs
+    db.exec('DELETE FROM audit_logs;');
+    const insertAudit = db.prepare(`
+      INSERT INTO audit_logs (id, admin_id, admin_name, action, target, before_val, after_val, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const a of data.auditLogs) {
+      insertAudit.run(a.id, a.adminId, a.adminName, a.action, a.target, a.before, a.after, a.createdAt);
+    }
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
   }
-  const tmpPath = `${STORE_PATH}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
-  fs.renameSync(tmpPath, STORE_PATH);
 }
 
 export function appendAuditLog(
@@ -885,6 +681,7 @@ export function appendAuditLog(
   if (store.auditLogs.length > 200) {
     store.auditLogs = store.auditLogs.slice(0, 200);
   }
+  saveStore(store);
 }
 
 /**
