@@ -16,7 +16,7 @@
       "binding": "DB",
       "database_name": "laosgolf-db",
       // Replace with the id printed by: npx wrangler d1 create laosgolf-db
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_id": "aafb26d1-a6fa-46a4-ac84-10e6dee74474"
     }
   ],
   "observability": { "enabled": true }
