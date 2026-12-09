@@ -54,14 +54,13 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotMsg, setForgotMsg] = useState<string | null>(null);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const doLogin = async (loginEmail: string, loginPassword: string) => {
     setLoginError(null);
     setLoading(true);
     try {
       const res = await apiRequest<{ token: string; user: SafeUser }>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password, keepLoggedIn }),
+        body: JSON.stringify({ email: loginEmail, password: loginPassword, keepLoggedIn }),
       });
       setStoredToken(res.token);
       onAuthenticated(res.user);
@@ -72,10 +71,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({ onAuthenticated }) => {
     }
   };
 
+  const handleLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    return doLogin(email, password);
+  };
+
+  // 체험 계정: 입력란을 채우고 즉시 로그인
   const fillDemoAccount = (demoEmail: string, demoPw: string) => {
     setEmail(demoEmail);
     setPassword(demoPw);
-    setLoginError(null);
+    return doLogin(demoEmail, demoPw);
   };
 
   const handleValidateInvite = async () => {
